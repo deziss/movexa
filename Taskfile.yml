@@ -1,0 +1,106 @@
+version: "3"
+
+vars:
+  MODULE: github.com/deziss/movexa
+  DB_URL: '{{.MOVEXA_DB_URL | default "postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable"}}'
+
+tasks:
+  default:
+    cmds: [task -l]
+
+  build:
+    desc: Build both binaries (CGO disabled — single static binary constraint)
+    env: { CGO_ENABLED: 0 }
+    cmds:
+      - go build -o bin/movexa ./cmd/movexa
+      - go build -o bin/movexad ./cmd/movexad
+
+  run:
+    desc: Run the CLI in place, e.g. task run -- plan job.yaml
+    cmds:
+      - go run ./cmd/movexa {{.CLI_ARGS}}
+
+  test:
+    desc: Unit + integration tests (race detector, coverage)
+    cmds:
+      - go test -race -cover ./...
+
+  test:e2e:
+    desc: End-to-end tests (needs postgres+minio+sshd — see docker-compose.yml), including kill-9 resume
+    cmds:
+      - go test -tags e2e -v ./test/e2e/...
+
+  test:resume:
+    desc: Just the kill-9 resume fault-injection test, repeated
+    cmds:
+      - go test -tags e2e -run TestKill9Resume -count=20 ./test/e2e/...
+
+  vet:
+    cmds: [go vet ./...]
+
+  lint:
+    desc: golangci-lint (install via `task tools`)
+    cmds: [golangci-lint run ./...]
+
+  fmt:
+    cmds:
+      - gofmt -l -w .
+      - goimports -l -w . 2>/dev/null || true
+
+  tools:
+    desc: Install dev tools (golangci-lint, sqlc, migrate, goreleaser) pinned to latest stable
+    cmds:
+      - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+      - go install github.com/sqlc-dev/sqlc/cmd/sqlc@latest
+      - go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+      - go install github.com/goreleaser/goreleaser/v2@latest
+
+  sqlc:
+    desc: Regenerate internal/store/db from internal/store/queries/*.sql — commit the diff
+    cmds: [sqlc generate]
+
+  sqlc:diff:
+    desc: CI gate — fail if generated code is stale
+    cmds:
+      - sqlc generate
+      - git diff --exit-code internal/store/db
+
+  migrate:up:
+    desc: Apply all pending migrations
+    cmds: ['migrate -database "{{.DB_URL}}" -path internal/store/migrations up']
+
+  migrate:down:
+    desc: Roll back one migration
+    cmds: ['migrate -database "{{.DB_URL}}" -path internal/store/migrations down 1']
+
+  migrate:new:
+    desc: 'Scaffold a new migration pair: task migrate:new -- add_foo_column'
+    cmds: ['migrate create -ext sql -dir internal/store/migrations -seq {{.CLI_ARGS}}']
+
+  modcheck:
+    desc: 'CI gate — banned deps must be absent in Phase 1 (rclone-as-lib, aws-sdk-go v1)'
+    cmds:
+      - '! go mod why github.com/rclone/rclone 2>&1 | grep -q "^github.com/rclone/rclone$" || (echo "rclone must not be a direct/transitive dep in Phase 1" && exit 1)'
+      - '! go list -deps ./... 2>/dev/null | grep -q "^github.com/aws/aws-sdk-go$" || (echo "aws-sdk-go v1 must not be a dep — use aws-sdk-go-v2" && exit 1)'
+
+  stack-up:
+    desc: Bring up movexad joined to the shared local_stack (requires local_stack up with --profile messaging)
+    cmds:
+      - docker compose up -d --build movexad croc-relay sshd
+
+  stack-standalone:
+    desc: Bring up the fully bundled standalone stack (no local_stack required)
+    cmds:
+      - docker compose -f docker-compose.yml up -d --build
+
+  stack-down:
+    cmds: [docker compose down]
+
+  ci:
+    desc: Everything CI runs, in order
+    cmds:
+      - task: vet
+      - task: lint
+      - task: modcheck
+      - task: sqlc:diff
+      - task: test

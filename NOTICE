@@ -1,0 +1,53 @@
+Movexa
+Copyright (C) 2026 Anshu Kushawaha
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version. See the LICENSE file for the full text.
+
+================================================================================
+Third-party components
+================================================================================
+
+Movexa embeds or links the following open-source components as Go module
+dependencies. Each retains its own copyright and license; none impose
+additional restrictions beyond what is stated here.
+
+  aws-sdk-go-v2 (github.com/aws/aws-sdk-go-v2)      Apache License 2.0
+  pkg/sftp (github.com/pkg/sftp)                     BSD 2-Clause
+  golang.org/x/crypto, x/sys, x/sync                 BSD 3-Clause
+  BLAKE3 (github.com/zeebo/blake3)                    MIT / CC0 (dual)
+  croc (github.com/schollz/croc)                      MIT
+  cobra / viper (github.com/spf13/*)                  Apache License 2.0
+  chi (github.com/go-chi/chi)                         MIT
+  pgx (github.com/jackc/pgx)                          MIT
+  sqlc-generated code (internal/store/db)              MIT (sqlc runtime)
+  golang-migrate (github.com/golang-migrate/migrate)   MIT
+  sigs.k8s.io/yaml                                     Apache License 2.0
+
+  All of the above are permissive licenses (Apache-2.0 / MIT / BSD) and are
+  compatible with distribution under the GNU AGPL-3.0-or-later: Movexa may
+  incorporate them under AGPL terms without relicensing them individually.
+
+--------------------------------------------------------------------------------
+rsync (GPL-3.0-or-later) — arm's-length invocation, not linked
+--------------------------------------------------------------------------------
+
+The optional LAN transport accelerator in transports/rsync shells out to the
+system `rsync` binary as a separate OS process (via os/exec); it does not
+statically or dynamically link against rsync's source or object code, and no
+rsync source is vendored into this repository. This is the same "mere
+aggregation" / arm's-length relationship recognized under both GPL-3.0 and
+AGPL-3.0 for invoked external tools, so no copyleft obligation is triggered
+on Movexa by rsync's license, and no additional obligation is imposed on
+rsync (which remains independently GPL-3.0-or-later, users obtain it
+themselves from their distribution). If `rsync` is not installed on the
+host, this transport is unavailable and Movexa falls back to the pure-Go
+`stream` transport automatically — rsync is never bundled or required.
+
+--------------------------------------------------------------------------------
+
+Full license texts for all direct and transitive dependencies are available
+via `go licenses report ./...` (see Taskfile.yml `licenses` target) and are
+not reproduced individually here; this NOTICE summarizes obligations only.

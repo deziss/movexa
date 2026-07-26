@@ -1,0 +1,38 @@
+# LOCAL DEV OVERRIDE — wires this app to the shared local_stack.
+# Apply automatically: `docker compose up` (compose auto-merges *.override.yml).
+# Bundled postgres/minio/nats are neutralized; movexad talks to the shared
+# services (reachable by their service names on the local_stack_backend
+# network). Role/DB `movexa`/`movexa_db` are provisioned by
+# local_stack/config/postgres/ensure.sql (re-run `./scripts/setup.sh` in the
+# local_stack repo after pulling this change, or `./scripts/setup.sh` again if
+# it's already up — ensure.sql is safe to re-run against an existing volume).
+services:
+  movexad:
+    depends_on: !reset null        # drop dependency on bundled postgres/minio
+    env_file:
+      - .env.local
+    environment:
+      MOVEXA_DB_URL: "postgres://movexa:movexa@postgres:5432/movexa_db?sslmode=disable"
+      MOVEXA_REDIS_URL: "redis://redis:6379/3"
+      MOVEXA_NATS_URL: "nats://nats:4222"           # requires: local_stack --profile messaging up -d
+      MOVEXA_S3_ENDPOINT: "http://minio:9000"
+      MOVEXA_S3_ACCESS_KEY: "admin"
+      MOVEXA_S3_SECRET_KEY: "password123"
+      MOVEXA_S3_PATH_STYLE: "true"
+      MOVEXA_TEMPORAL_ADDR: "temporal:7233"          # reserved — unused until Phase 7; requires --profile workflow
+      MOVEXA_API_TOKEN: "dev-token"
+    networks:
+      - default
+      - local_stack_backend
+
+  # bundled infra from docker-compose.yml is disowned in dev — shared stack provides these:
+  postgres: !reset null
+  minio: !reset null
+  nats: !reset null
+
+  # sshd + croc-relay stay bundled (docker-compose.yml) since local_stack doesn't provide them;
+  # they only matter for the sftp/croc e2e tests, not for `postgres`/`minio`/`nats` reachability.
+
+networks:
+  local_stack_backend:
+    external: true

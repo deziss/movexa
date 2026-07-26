@@ -1,0 +1,45 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tags: [e2e]
+
+linters:
+  default: standard
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - gocritic
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - noctx
+    - sqlclosecheck
+    - unconvert
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+    staticcheck:
+      checks: ["all"]
+  exclusions:
+    rules:
+      - path: 'internal/store/db/'   # sqlc-generated
+        linters: [all]
+      - path: '_test\.go'
+        linters: [errcheck, contextcheck]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [github.com/deziss/movexa]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

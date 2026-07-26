@@ -1,0 +1,37 @@
+# Binaries
+/bin/
+/dist/
+movexa
+movexad
+
+# Go
+*.test
+*.out
+/vendor/
+
+# Env / secrets
+.env
+.env.local
+*.pem
+*.key
+
+# IDE
+.vscode/
+.idea/
+
+# sqlc / generated (kept in repo — see internal/store/db/README; uncomment to ignore if regenerating in CI only)
+# internal/store/db/
+
+# OS
+.DS_Store
+
+# Web
+web/node_modules/
+web/.next/
+web/out/
+web/.turbo/
+
+# Task / test artifacts
+/test/e2e/.tmp/
+coverage.out
+coverage.html
