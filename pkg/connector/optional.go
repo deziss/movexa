@@ -1,0 +1,74 @@
+package connector
+
+import (
+	"context"
+	"io"
+)
+
+// The interfaces in this file are discovered by type assertion against a
+// Session (the same pattern rclone uses for its optional backend features).
+// Implement whichever apply to your connector — see docs/CONNECTOR_GUIDE.md.
+
+// Deleter removes an object.
+type Deleter interface {
+	Delete(ctx context.Context, key string) error
+}
+
+// Copier performs a server-side, same-backend copy: bytes never traverse
+// Movexa. CanCopyFrom lets a connector accept only sessions it can actually
+// server-copy from (e.g. same bucket/region/account); the engine falls back
+// to a normal read/write transport whenever CanCopyFrom returns false.
+type Copier interface {
+	CanCopyFrom(src Session) bool
+	CopyFrom(ctx context.Context, src Session, srcKey, dstKey string, o Object) (Object, error)
+}
+
+// Verifier returns a cheap, provider-native checksum for key. This is a
+// PRE-FILTER only — a fast way to skip identical objects during planning —
+// never the sole basis for post-transfer verification (see docs/ENGINE.md's
+// Verify stage, which uses BLAKE3 Merkle roots computed during transfer).
+type Verifier interface {
+	Checksum(ctx context.Context, key string, algo HashAlgo) ([]byte, error)
+}
+
+// PartETag identifies one uploaded part of a multipart object.
+type PartETag struct {
+	PartNumber int
+	ETag       string
+	Size       int64
+}
+
+// MultipartResumer is the resumable-upload surface a connector implements
+// when its backend has a real multipart API (S3 and equivalents). ListParts
+// is the resume-correctness anchor: on resume the engine treats whatever
+// ListParts reports as authoritative over any local checkpoint state — see
+// docs/adr/0002-dest-as-source-of-truth-resume.md. AbortUpload is also the
+// rollback surface for this connector.
+type MultipartResumer interface {
+	InitUpload(ctx context.Context, key string, size int64) (uploadID string, partSize int64, err error)
+	UploadPart(ctx context.Context, key, uploadID string, partNum int, r io.Reader, size int64) (PartETag, error)
+	ListParts(ctx context.Context, key, uploadID string) ([]PartETag, error)
+	CompleteUpload(ctx context.Context, key, uploadID string, parts []PartETag) (Object, error)
+	AbortUpload(ctx context.Context, key, uploadID string) error
+}
+
+// Metadataer reads/writes connector-specific metadata (xattr, ACL summaries,
+// content-type) independently of object content — used to apply
+// permissions/metadata *after* content is committed, since Writer.Commit's
+// atomicity guarantee only covers content.
+type Metadataer interface {
+	ReadMeta(ctx context.Context, key string) (map[string]string, error)
+	WriteMeta(ctx context.Context, key string, m map[string]string) error
+}
+
+// SnapshotID identifies a point-in-time snapshot a Snapshotter created.
+type SnapshotID string
+
+// Snapshotter enables rollback beyond "delete what this run created" — a
+// connector that can snapshot a root before a mirror/incremental run can
+// restore exactly that prior state on rollback. No Phase 1 connector
+// implements this; see docs/DEFERRED.md.
+type Snapshotter interface {
+	Snapshot(ctx context.Context, root string) (SnapshotID, error)
+	Rollback(ctx context.Context, id SnapshotID) error
+}

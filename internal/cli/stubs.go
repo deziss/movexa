@@ -180,9 +180,9 @@ func newConnectorsCmd(g *Globals) *cobra.Command {
 	}
 	cmd.Flags().Bool("json", false, "machine-readable output")
 	cmd.AddCommand(&cobra.Command{
-		Use:   "describe <scheme>",
-		Args:  cobra.ExactArgs(1),
-		RunE:  notImplemented("connectors describe"),
+		Use:  "describe <scheme>",
+		Args: cobra.ExactArgs(1),
+		RunE: notImplemented("connectors describe"),
 	})
 	cmd.RunE = notImplemented("connectors")
 	return cmd
