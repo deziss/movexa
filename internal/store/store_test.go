@@ -1,0 +1,407 @@
+package store
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/deziss/movexa/pkg/movexatypes"
+)
+
+// testStore opens a Store against MOVEXA_TEST_DB_URL (falling back to the
+// dev container's port), skipping the test entirely if no Postgres is
+// reachable — these are integration tests by nature (the whole point is
+// exercising real SKIP LOCKED / unnest-array / COPY behavior that a mock
+// can't meaningfully stand in for).
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	url := os.Getenv("MOVEXA_TEST_DB_URL")
+	if url == "" {
+		url = "postgres://movexa:movexa@localhost:55433/movexa_db?sslmode=disable"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := Open(ctx, url)
+	if err != nil {
+		t.Skipf("no reachable test Postgres at %s: %v", url, err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// seedJobAndRun creates a minimal job+run so tests exercising run/item/chunk
+// behavior have a valid foreign key to hang off, without every test
+// repeating the same three lines.
+func seedJobAndRun(t *testing.T, s *Store) (jobID, runID [16]byte) {
+	t.Helper()
+	ctx := context.Background()
+	job, err := s.CreateJob(ctx, "test-job-"+t.Name(), movexatypes.JobSpec{
+		Version: "1", Name: "test", Mode: movexatypes.ModeOneshot,
+		Source: movexatypes.EndpointSpec{URI: "file:///tmp/src"},
+		Dest:   movexatypes.EndpointSpec{URI: "file:///tmp/dst"},
+	}, "", "test-suite")
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	run, err := s.CreateRun(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	return job.ID, run.ID
+}
+
+func TestJobRoundTrip(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	spec := movexatypes.JobSpec{
+		Version: "1", Name: "photos-to-minio", Mode: movexatypes.ModeIncremental,
+		Source: movexatypes.EndpointSpec{URI: "file:///tmp/seed"},
+		Dest:   movexatypes.EndpointSpec{URI: "s3://backups/photos", Secret: "env:MOVEXA_S3_SECRET_KEY"},
+	}
+	job, err := s.CreateJob(ctx, "photos-to-minio", spec, "0 3 * * *", "alice")
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	got, err := s.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	decoded, err := DecodeJobSpec(got)
+	if err != nil {
+		t.Fatalf("DecodeJobSpec: %v", err)
+	}
+	if decoded.Name != spec.Name || decoded.Mode != spec.Mode || decoded.Dest.Secret != spec.Dest.Secret {
+		t.Fatalf("decoded spec = %+v, want %+v", decoded, spec)
+	}
+
+	jobs, err := s.ListJobs(ctx)
+	if err != nil {
+		t.Fatalf("ListJobs: %v", err)
+	}
+	found := false
+	for _, j := range jobs {
+		if j.ID == job.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ListJobs did not include the created job")
+	}
+
+	ok, err := s.DeleteJob(ctx, job.ID)
+	if err != nil || !ok {
+		t.Fatalf("DeleteJob: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestClaimRunIsSkipLockedAndSingleWinner(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	_, runID := seedJobAndRun(t, s)
+
+	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{"transport":"stream","reason":"test"}`), 1024, 1); err != nil {
+		t.Fatalf("SetRunPlanned: %v", err)
+	}
+
+	// Two workers race to claim; exactly one must win the specific run this
+	// test seeded (ClaimRun picks the oldest claimable run overall, so we
+	// assert BY ID rather than assuming the returned run is ours if the test
+	// DB has other claimable runs left over from other tests).
+	won := 0
+	var winnerID string
+	for i := 0; i < 2; i++ {
+		workerID := "worker-a"
+		if i == 1 {
+			workerID = "worker-b"
+		}
+		claimed, err := s.ClaimRunByID(ctx, runID, workerID)
+		if err == pgx.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("ClaimRunByID(%s): %v", workerID, err)
+		}
+		won++
+		winnerID = StrOrEmpty(claimed.WorkerID)
+	}
+	if won != 1 {
+		t.Fatalf("expected exactly 1 successful claim of the same run, got %d", won)
+	}
+	if winnerID != "worker-a" && winnerID != "worker-b" {
+		t.Fatalf("winnerID = %q, want worker-a or worker-b", winnerID)
+	}
+
+	run, err := s.GetRun(ctx, runID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if run.Status != "running" {
+		t.Fatalf("run.Status = %q, want running", run.Status)
+	}
+	if run.WorkerID == nil {
+		t.Fatal("run.WorkerID is nil after claim")
+	}
+}
+
+func TestLeaseRenewalFencing(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	_, runID := seedJobAndRun(t, s)
+
+	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{}`), 100, 1); err != nil {
+		t.Fatalf("SetRunPlanned: %v", err)
+	}
+	if _, err := s.ClaimRunByID(ctx, runID, "worker-a"); err != nil {
+		t.Fatalf("ClaimRunByID: %v", err)
+	}
+
+	ok, err := s.RenewLease(ctx, runID, "worker-a")
+	if err != nil || !ok {
+		t.Fatalf("RenewLease(owner) = %v, %v; want true, nil", ok, err)
+	}
+
+	// worker-b never claimed this run, so its renewal must be rejected — the
+	// fencing check that stops a zombie worker from touching state it no
+	// longer owns (docs/adr/0002).
+	ok, err = s.RenewLease(ctx, runID, "worker-b")
+	if err != nil {
+		t.Fatalf("RenewLease(non-owner): unexpected error: %v", err)
+	}
+	if ok {
+		t.Fatal("RenewLease(non-owner) = true, want false (fencing should reject it)")
+	}
+}
+
+func TestOrphanedLeaseIsReclaimable(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	_, runID := seedJobAndRun(t, s)
+
+	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{}`), 100, 1); err != nil {
+		t.Fatalf("SetRunPlanned: %v", err)
+	}
+	if _, err := s.ClaimRunByID(ctx, runID, "worker-a"); err != nil {
+		t.Fatalf("initial claim: %v", err)
+	}
+
+	// Force the lease into the past to simulate a crashed worker, without
+	// waiting out DefaultLeaseSeconds in the test.
+	_, err := s.pool.Exec(ctx, `UPDATE runs SET lease_expires = now() - interval '1 second' WHERE id = $1`, runID)
+	if err != nil {
+		t.Fatalf("force-expire lease: %v", err)
+	}
+
+	claimed, err := s.ClaimRunByID(ctx, runID, "worker-b")
+	if err != nil {
+		t.Fatalf("reclaim after expiry: %v", err)
+	}
+	if StrOrEmpty(claimed.WorkerID) != "worker-b" {
+		t.Fatalf("claimed.WorkerID = %q, want worker-b", StrOrEmpty(claimed.WorkerID))
+	}
+}
+
+func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	_, runID := seedJobAndRun(t, s)
+
+	item, err := s.InsertTransferItem(ctx, runID, TransferItemSeed{
+		SrcKey: "big.bin", DstKey: "big.bin", Size: 32 << 20,
+		Mode: movexatypes.ItemChunked, ChunkSize: 8 << 20,
+	})
+	if err != nil {
+		t.Fatalf("InsertTransferItem: %v", err)
+	}
+
+	claimed, err := s.ClaimTransferItem(ctx, runID)
+	if err != nil {
+		t.Fatalf("ClaimTransferItem: %v", err)
+	}
+	if claimed.ID != item.ID || claimed.Status != "active" {
+		t.Fatalf("claimed = %+v, want id=%s status=active", claimed, item.ID)
+	}
+
+	// A second claim on the same run must not return the same (now-active)
+	// item — nothing else is pending, so it should come back empty.
+	if _, err := s.ClaimTransferItem(ctx, runID); err != pgx.ErrNoRows {
+		t.Fatalf("second ClaimTransferItem = %v, want pgx.ErrNoRows (nothing left pending)", err)
+	}
+
+	if err := s.SetTransferItemDstTemp(ctx, item.ID, "big.bin.movexa-partial-abc123"); err != nil {
+		t.Fatalf("SetTransferItemDstTemp: %v", err)
+	}
+
+	// Register the planned chunk layout, then flush a batch of checkpoint
+	// updates the way the Transfer stage would — see docs/ENGINE.md.
+	chunks := []ChunkSeed{
+		{PartNum: 1, Offset: 0, Length: 8 << 20},
+		{PartNum: 2, Offset: 8 << 20, Length: 8 << 20},
+		{PartNum: 3, Offset: 16 << 20, Length: 8 << 20},
+		{PartNum: 4, Offset: 24 << 20, Length: 8 << 20},
+	}
+	if err := s.InitChunkStates(ctx, item.ID, chunks); err != nil {
+		t.Fatalf("InitChunkStates: %v", err)
+	}
+
+	done, total, err := s.CountDoneChunks(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("CountDoneChunks: %v", err)
+	}
+	if done != 0 || total != 4 {
+		t.Fatalf("CountDoneChunks = (%d, %d), want (0, 4)", done, total)
+	}
+
+	if err := s.UpsertChunkStates(ctx, []ChunkUpdate{
+		{ItemID: item.ID, PartNum: 1, Offset: 0, Length: 8 << 20, Status: movexatypes.ChunkDone, Digest: []byte{0xAA, 0xBB}, ETag: "etag-1"},
+		{ItemID: item.ID, PartNum: 2, Offset: 8 << 20, Length: 8 << 20, Status: movexatypes.ChunkDone, Digest: []byte{0xCC, 0xDD}, ETag: "etag-2"},
+	}); err != nil {
+		t.Fatalf("UpsertChunkStates: %v", err)
+	}
+
+	done, total, err = s.CountDoneChunks(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("CountDoneChunks (after flush): %v", err)
+	}
+	if done != 2 || total != 4 {
+		t.Fatalf("CountDoneChunks (after flush) = (%d, %d), want (2, 4)", done, total)
+	}
+
+	states, err := s.GetChunkStatesForItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetChunkStatesForItem: %v", err)
+	}
+	if len(states) != 4 {
+		t.Fatalf("len(states) = %d, want 4", len(states))
+	}
+	if states[0].Status != "done" || states[0].Digest[0] != 0xAA {
+		t.Fatalf("states[0] = %+v, want status=done digest[0]=0xAA", states[0])
+	}
+	if states[2].Status != "pending" {
+		t.Fatalf("states[2].Status = %q, want pending (never flushed)", states[2].Status)
+	}
+
+	// Re-flushing the SAME part (upsert, not insert) must update in place,
+	// not create a duplicate row — this is the "chunk progresses from
+	// inflight to done" case docs/ENGINE.md describes.
+	if err := s.UpsertChunkStates(ctx, []ChunkUpdate{
+		{ItemID: item.ID, PartNum: 3, Offset: 16 << 20, Length: 8 << 20, Status: movexatypes.ChunkInflight},
+	}); err != nil {
+		t.Fatalf("UpsertChunkStates (inflight): %v", err)
+	}
+	if err := s.UpsertChunkStates(ctx, []ChunkUpdate{
+		{ItemID: item.ID, PartNum: 3, Offset: 16 << 20, Length: 8 << 20, Status: movexatypes.ChunkDone, Digest: []byte{0xEE}, ETag: "etag-3"},
+	}); err != nil {
+		t.Fatalf("UpsertChunkStates (done): %v", err)
+	}
+	states, err = s.GetChunkStatesForItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetChunkStatesForItem (after re-flush): %v", err)
+	}
+	if len(states) != 4 {
+		t.Fatalf("len(states) after re-flush = %d, want 4 (no duplicate rows)", len(states))
+	}
+
+	if err := s.CompleteTransferItem(ctx, item.ID, []byte{0x01, 0x02, 0x03}); err != nil {
+		t.Fatalf("CompleteTransferItem: %v", err)
+	}
+	final, err := s.GetTransferItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetTransferItem: %v", err)
+	}
+	if final.Status != "done" || final.BytesDone != final.Size {
+		t.Fatalf("final = %+v, want status=done bytes_done=size", final)
+	}
+}
+
+func TestBulkInsertPlanItemsAndCounts(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	_, runID := seedJobAndRun(t, s)
+
+	items := []movexatypes.PlanItem{
+		{Key: "a.txt", Op: movexatypes.OpCreate, Reason: "new", Bytes: 100},
+		{Key: "b.txt", Op: movexatypes.OpUpdate, Reason: "size-diff", Bytes: 200},
+		{Key: "c.txt", Op: movexatypes.OpSkip, Reason: "identical", Bytes: 300},
+		{Key: "d.txt", Op: movexatypes.OpDelete, Reason: "dest-only", Bytes: 0},
+	}
+	n, err := s.BulkInsertPlanItems(ctx, runID, items)
+	if err != nil {
+		t.Fatalf("BulkInsertPlanItems: %v", err)
+	}
+	if n != int64(len(items)) {
+		t.Fatalf("BulkInsertPlanItems inserted %d rows, want %d", n, len(items))
+	}
+
+	counts, totalBytes, err := s.PlanCounts(ctx, runID)
+	if err != nil {
+		t.Fatalf("PlanCounts: %v", err)
+	}
+	if counts.Create != 1 || counts.Update != 1 || counts.Skip != 1 || counts.Delete != 1 {
+		t.Fatalf("counts = %+v, want 1 of each", counts)
+	}
+	if totalBytes != 600 {
+		t.Fatalf("totalBytes = %d, want 600", totalBytes)
+	}
+
+	listed, err := s.ListPlanItems(ctx, runID)
+	if err != nil {
+		t.Fatalf("ListPlanItems: %v", err)
+	}
+	if len(listed) != 4 {
+		t.Fatalf("ListPlanItems returned %d, want 4", len(listed))
+	}
+}
+
+func TestResumeReconciliationStartingSet(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	_, runID := seedJobAndRun(t, s)
+
+	active, err := s.InsertTransferItem(ctx, runID, TransferItemSeed{SrcKey: "active.bin", DstKey: "active.bin", Size: 10, Mode: movexatypes.ItemWhole})
+	if err != nil {
+		t.Fatalf("InsertTransferItem(active): %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE transfer_items SET status = 'active' WHERE id = $1`, active.ID); err != nil {
+		t.Fatalf("force active: %v", err)
+	}
+
+	done, err := s.InsertTransferItem(ctx, runID, TransferItemSeed{SrcKey: "done.bin", DstKey: "done.bin", Size: 10, Mode: movexatypes.ItemWhole})
+	if err != nil {
+		t.Fatalf("InsertTransferItem(done): %v", err)
+	}
+	if err := s.CompleteTransferItem(ctx, done.ID, []byte{0x1}); err != nil {
+		t.Fatalf("CompleteTransferItem: %v", err)
+	}
+
+	resumeSet, err := s.ListItemsForResume(ctx, runID)
+	if err != nil {
+		t.Fatalf("ListItemsForResume: %v", err)
+	}
+	if len(resumeSet) != 1 || resumeSet[0].ID != active.ID {
+		t.Fatalf("ListItemsForResume = %+v, want exactly [active item %s]", resumeSet, active.ID)
+	}
+}
+
+func TestAuditLog(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	if err := s.InsertAuditLog(ctx, "alice", "job.create", "job-123", []byte(`{"name":"test"}`)); err != nil {
+		t.Fatalf("InsertAuditLog: %v", err)
+	}
+	entries, err := s.ListAuditLog(ctx, "job-123", 10)
+	if err != nil {
+		t.Fatalf("ListAuditLog: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("ListAuditLog returned no entries after insert")
+	}
+	if entries[0].Actor != "alice" || entries[0].Action != "job.create" {
+		t.Fatalf("entries[0] = %+v, want actor=alice action=job.create", entries[0])
+	}
+}

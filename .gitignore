@@ -35,3 +35,12 @@ web/.turbo/
 /test/e2e/.tmp/
 coverage.out
 coverage.html
+
+# Docs
+docs/
+ROADMAP.md
+NOTICE
+CLAUDE.md
+AGENT.md
+graphify-out/
+graphify.sh

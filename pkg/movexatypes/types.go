@@ -97,6 +97,25 @@ const (
 	OpDelete Op = "delete" // mirror mode only: present at dest, absent at source.
 )
 
+// RunStatus tracks one runs row's lifecycle. A Run moves strictly forward
+// through these except for the crash-recovery cycle running -> (lease
+// expires) -> reclaimed by a new worker -> running again, which is not a
+// distinct status — the reclaiming worker just resumes from the same
+// "running" status after reconciling against the destination (see
+// docs/adr/0002-dest-as-source-of-truth-resume.md).
+type RunStatus string
+
+const (
+	RunPlanning   RunStatus = "planning"
+	RunPlanned    RunStatus = "planned"
+	RunRunning    RunStatus = "running"
+	RunVerifying  RunStatus = "verifying"
+	RunDone       RunStatus = "done"
+	RunFailed     RunStatus = "failed"
+	RunCancelled  RunStatus = "cancelled"
+	RunRolledBack RunStatus = "rolledback"
+)
+
 // PlanItem is one row of a materialized plan.
 type PlanItem struct {
 	Key    string

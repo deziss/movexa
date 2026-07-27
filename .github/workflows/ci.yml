@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:18.3-alpine
         env:
           POSTGRES_USER: movexa
           POSTGRES_PASSWORD: movexa
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:18.3-alpine
         env:
           POSTGRES_USER: movexa
           POSTGRES_PASSWORD: movexa
