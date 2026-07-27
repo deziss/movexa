@@ -1,0 +1,13 @@
+// Package connreg exists purely for its import side effects: blank-importing
+// it registers every compiled-in connector and transport (see
+// docs/adr/0001-registry-not-so.md). cmd/movexa, cmd/movexad, and any test
+// exercising real transfers should import this package blank:
+//
+//	import _ "github.com/deziss/movexa/internal/connreg"
+package connreg
+
+import (
+	_ "github.com/deziss/movexa/connectors/local"
+
+	_ "github.com/deziss/movexa/transports/stream"
+)

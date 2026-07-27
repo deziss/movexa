@@ -70,13 +70,15 @@ type Session interface {
 	// length semantics beyond a single whole-object read starting at off=0.
 	NewReader(ctx context.Context, key string, off, length int64) (io.ReadCloser, error)
 
-	// NewWriter opens a writer for key. total is the final object size (if
-	// known — some connectors need it up front, e.g. to pick a multipart
-	// part size). Connectors lacking Caps.RandomWrite may ignore off and
-	// require writes to arrive as a single sequential stream starting at 0;
-	// the engine only issues out-of-order/concurrent writes when
-	// Caps.RandomWrite is true. Nothing written is visible to readers of
-	// key until Writer.Commit succeeds.
+	// NewWriter opens a writer for key. Called exactly ONCE per item by the
+	// engine — never once per chunk, even for a chunked parallel transfer;
+	// see RandomWriter for how chunked writes reuse this single Writer. off
+	// is the sequential starting position for plain Write calls (nonzero
+	// only when resuming an append-style write on a connector that lacks
+	// Caps.RandomWrite). total is the final object size, if known — some
+	// connectors need it up front (e.g. to pre-size a file or pick a
+	// multipart part size). Nothing written is visible to readers of key
+	// until Writer.Commit succeeds.
 	NewWriter(ctx context.Context, key string, off, total int64, o Object) (Writer, error)
 
 	// Mkdir ensures key exists as a directory/prefix marker. A no-op for
@@ -87,14 +89,16 @@ type Session interface {
 // Writer stages bytes for key. Nothing becomes visible to a concurrent
 // reader of the same key until Commit succeeds — Commit must be atomic from
 // the caller's point of view (e.g. temp-file rename, CompleteMultipartUpload,
-// fsync-then-publish).
+// fsync-then-publish), and is called exactly ONCE by the engine regardless
+// of how many Write/WriteAt calls preceded it (see RandomWriter).
 type Writer interface {
 	io.Writer
 
 	// Commit finalizes the write atomically and returns the resulting
 	// Object as the destination now sees it (size/etag/modtime may differ
 	// slightly from what the caller supplied, e.g. a provider-assigned
-	// ETag).
+	// ETag). The engine calls this only after confirming every chunk has
+	// landed (whole-item transfers: after the single Write returns).
 	Commit(ctx context.Context) (Object, error)
 
 	// Abort discards whatever Commit would have finalized (delete a partial

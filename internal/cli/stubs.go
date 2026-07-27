@@ -150,19 +150,6 @@ func newStatusCmd(g *Globals) *cobra.Command {
 	return cmd
 }
 
-func newLsCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "ls <uri>",
-		Short: "List objects at a connector URI, e.g. s3://bucket/prefix",
-		Args:  cobra.ExactArgs(1),
-	}
-	cmd.Flags().Bool("long", false, "show size/mtime/perms")
-	cmd.Flags().Bool("recursive", false, "recurse into subdirectories/prefixes")
-	cmd.Flags().String("filter", "", "glob filter")
-	cmd.RunE = notImplemented("ls")
-	return cmd
-}
-
 func newCpCmd(g *Globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cp <src-uri> <dst-uri>",

@@ -50,13 +50,14 @@ type ResumeToken struct {
 
 // Task describes one object's transfer.
 type Task struct {
-	Src, Dst  connector.Session
-	SrcObj    connector.Object
-	DstKey    string
-	Resume    *ResumeToken // nil on a first attempt.
-	Hash      connector.HashAlgo
-	ChunkSize int64
-	Encrypt   bool
+	Src, Dst    connector.Session
+	SrcObj      connector.Object
+	DstKey      string
+	Resume      *ResumeToken // nil on a first attempt.
+	Hash        connector.HashAlgo
+	ChunkSize   int64
+	Parallelism int // max concurrent chunk workers for this one item; 0 = transport picks a default.
+	Encrypt     bool
 }
 
 // Progress is a best-effort, frequent update. It is not the durable

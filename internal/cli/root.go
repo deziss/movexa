@@ -11,6 +11,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	// Blank-imported so every registered connector and transport is
+	// available to both cmd/movexa and cmd/movexad without either main
+	// package needing its own copy of this import — see
+	// docs/adr/0001-registry-not-so.md.
+	_ "github.com/deziss/movexa/internal/connreg"
 )
 
 // Version fields are stamped by -ldflags at release build time (see

@@ -61,6 +61,22 @@ type Metadataer interface {
 	WriteMeta(ctx context.Context, key string, m map[string]string) error
 }
 
+// RandomWriter is implemented by a Writer returned from a connector whose
+// Caps.RandomWrite is true. NewWriter is still called exactly ONCE per item
+// (never once per chunk) — a connector reporting RandomWrite lets the
+// engine's chunk workers call WriteAt concurrently against that SAME Writer
+// instance, each into its own disjoint byte range, instead of falling back
+// to one goroutine calling sequential Write in order. Writer.Commit is still
+// called exactly once, by the engine, only after every chunk has landed
+// (see docs/ENGINE.md's Transfer section) — it is the atomic
+// rename/publish step, not something each chunk triggers independently.
+// Connectors without random-access writes (most non-local backends) simply
+// don't implement this; the engine detects its absence via type assertion
+// and falls back to sequential Write calls in chunk order.
+type RandomWriter interface {
+	io.WriterAt
+}
+
 // SnapshotID identifies a point-in-time snapshot a Snapshotter created.
 type SnapshotID string
 
