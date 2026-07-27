@@ -95,35 +95,12 @@ func (t *Transport) transferWhole(ctx context.Context, task transport.Task, writ
 	return transport.Result{Object: obj, Digest: digest, Bytes: written}, nil
 }
 
-type chunkPlan struct {
-	partNum int
-	offset  int64
-	length  int64
-}
-
-func planChunks(size, chunkSize int64) []chunkPlan {
-	n := int(size / chunkSize)
-	if size%chunkSize != 0 {
-		n++
-	}
-	plans := make([]chunkPlan, n)
-	for i := 0; i < n; i++ {
-		off := int64(i) * chunkSize
-		length := chunkSize
-		if off+length > size {
-			length = size - off
-		}
-		plans[i] = chunkPlan{partNum: i + 1, offset: off, length: length}
-	}
-	return plans
-}
-
 // transferChunkedSequential is used when the destination doesn't support
 // RandomWrite — chunking still happens (so checkpointing and progress
 // reporting behave the same way), but one goroutine writes in strict part
 // order via the plain io.Writer path.
 func (t *Transport) transferChunkedSequential(ctx context.Context, task transport.Task, writer connector.Writer, chunkSize int64, ck transport.CheckpointSink, prog chan<- transport.Progress) (transport.Result, error) {
-	plans := planChunks(task.SrcObj.Size, chunkSize)
+	plans := transport.PlanChunks(task.SrcObj.Size, chunkSize)
 	overall := blake3.New()
 	var written int64
 
@@ -141,9 +118,9 @@ func (t *Transport) transferChunkedSequential(ctx context.Context, task transpor
 		overall.Write(leafDigest)
 		reportProgress(prog, task.DstKey, written, task.SrcObj.Size)
 		if ck != nil {
-			if err := ck.CommitChunk(ctx, transport.Chunk{PartNum: p.partNum, Offset: p.offset, Length: n, Digest: leafDigest}); err != nil {
+			if err := ck.CommitChunk(ctx, transport.Chunk{PartNum: p.PartNum, Offset: p.Offset, Length: n, Digest: leafDigest}); err != nil {
 				_ = writer.Abort(ctx)
-				return transport.Result{}, fmt.Errorf("stream: checkpoint chunk %d: %w", p.partNum, err)
+				return transport.Result{}, fmt.Errorf("stream: checkpoint chunk %d: %w", p.PartNum, err)
 			}
 		}
 	}
@@ -161,7 +138,7 @@ func (t *Transport) transferChunkedSequential(ctx context.Context, task transpor
 // into the shared destination Writer — safe because chunks are disjoint
 // byte ranges (see connector.RandomWriter's doc comment).
 func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.Task, writer connector.Writer, rw connector.RandomWriter, chunkSize int64, ck transport.CheckpointSink, prog chan<- transport.Progress) (transport.Result, error) {
-	plans := planChunks(task.SrcObj.Size, chunkSize)
+	plans := transport.PlanChunks(task.SrcObj.Size, chunkSize)
 
 	parallelism := task.Parallelism
 	if parallelism <= 0 {
@@ -178,7 +155,7 @@ func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.
 		err     error
 	}
 
-	work := make(chan chunkPlan)
+	work := make(chan transport.ChunkRange)
 	results := make(chan chunkResult, len(plans))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -190,7 +167,7 @@ func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.
 			defer wg.Done()
 			for p := range work {
 				digest, n, err := copyOneChunkRandom(ctx, task, rw, p)
-				results <- chunkResult{partNum: p.partNum, digest: digest, n: n, err: err}
+				results <- chunkResult{partNum: p.PartNum, digest: digest, n: n, err: err}
 				if err != nil {
 					cancel()
 					return
@@ -230,7 +207,7 @@ func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.
 		reportProgress(prog, task.DstKey, written, task.SrcObj.Size)
 		if ck != nil {
 			p := plans[res.partNum-1]
-			if err := ck.CommitChunk(ctx, transport.Chunk{PartNum: res.partNum, Offset: p.offset, Length: res.n, Digest: res.digest}); err != nil && firstErr == nil {
+			if err := ck.CommitChunk(ctx, transport.Chunk{PartNum: res.partNum, Offset: p.Offset, Length: res.n, Digest: res.digest}); err != nil && firstErr == nil {
 				firstErr = fmt.Errorf("stream: checkpoint chunk %d: %w", res.partNum, err)
 			}
 		}
@@ -258,31 +235,31 @@ func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.
 	return transport.Result{Object: obj, Digest: digest, Bytes: written}, nil
 }
 
-func copyOneChunk(ctx context.Context, task transport.Task, w io.Writer, p chunkPlan) (digest []byte, n int64, err error) {
-	r, err := task.Src.NewReader(ctx, task.SrcObj.Key, p.offset, p.length)
+func copyOneChunk(ctx context.Context, task transport.Task, w io.Writer, p transport.ChunkRange) (digest []byte, n int64, err error) {
+	r, err := task.Src.NewReader(ctx, task.SrcObj.Key, p.Offset, p.Length)
 	if err != nil {
-		return nil, 0, fmt.Errorf("stream: open source reader for chunk %d: %w", p.partNum, err)
+		return nil, 0, fmt.Errorf("stream: open source reader for chunk %d: %w", p.PartNum, err)
 	}
 	defer r.Close()
 	hasher := blake3.New()
 	n, err = io.Copy(io.MultiWriter(w, hasher), r)
 	if err != nil {
-		return nil, 0, fmt.Errorf("stream: copy chunk %d: %w", p.partNum, err)
+		return nil, 0, fmt.Errorf("stream: copy chunk %d: %w", p.PartNum, err)
 	}
 	return hasher.Sum(nil), n, nil
 }
 
-func copyOneChunkRandom(ctx context.Context, task transport.Task, rw connector.RandomWriter, p chunkPlan) (digest []byte, n int64, err error) {
-	r, err := task.Src.NewReader(ctx, task.SrcObj.Key, p.offset, p.length)
+func copyOneChunkRandom(ctx context.Context, task transport.Task, rw connector.RandomWriter, p transport.ChunkRange) (digest []byte, n int64, err error) {
+	r, err := task.Src.NewReader(ctx, task.SrcObj.Key, p.Offset, p.Length)
 	if err != nil {
-		return nil, 0, fmt.Errorf("stream: open source reader for chunk %d: %w", p.partNum, err)
+		return nil, 0, fmt.Errorf("stream: open source reader for chunk %d: %w", p.PartNum, err)
 	}
 	defer r.Close()
 	hasher := blake3.New()
-	dest := io.NewOffsetWriter(rw, p.offset)
+	dest := io.NewOffsetWriter(rw, p.Offset)
 	n, err = io.Copy(io.MultiWriter(dest, hasher), r)
 	if err != nil {
-		return nil, 0, fmt.Errorf("stream: copy chunk %d: %w", p.partNum, err)
+		return nil, 0, fmt.Errorf("stream: copy chunk %d: %w", p.PartNum, err)
 	}
 	return hasher.Sum(nil), n, nil
 }
