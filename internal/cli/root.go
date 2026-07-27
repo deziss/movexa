@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"github.com/deziss/movexa/internal/store"
 
 	// Blank-imported so every registered connector and transport is
 	// available to both cmd/movexa and cmd/movexad without either main
@@ -139,4 +142,36 @@ func ctxFor(cmd *cobra.Command) context.Context {
 		return cmd.Context()
 	}
 	return context.Background()
+}
+
+// defaultDBURL matches .env.example's standalone/local_stack default — used
+// only when neither --db-url nor MOVEXA_DB_URL nor the config file set one,
+// so `movexa plan` works out of the box against a default-configured local
+// Postgres without forcing every invocation to repeat the connection string.
+const defaultDBURL = "postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable"
+
+// openStore is the one place every subcommand needing Postgres goes through.
+func openStore(ctx context.Context, g *Globals) (*store.Store, error) {
+	url := g.DBURL
+	if url == "" {
+		url = defaultDBURL
+	}
+	s, err := store.Open(ctx, url)
+	if err != nil {
+		return nil, fmt.Errorf("connect to Postgres (%s): %w", redactDBURL(url), err)
+	}
+	return s, nil
+}
+
+// redactDBURL strips a possible password before the URL appears in an error
+// message — connection strings often carry one inline.
+func redactDBURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPassword := u.User.Password(); hasPassword {
+		u.User = url.UserPassword(u.User.Username(), "REDACTED")
+	}
+	return u.String()
 }

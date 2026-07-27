@@ -85,19 +85,6 @@ func newConfigCmd(g *Globals) *cobra.Command {
 // `movexa --help` always shows the full intended surface, and every step
 // after the first is "replace a stub", never "add a new leaf to the tree".
 
-func newPlanCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "plan <spec.yaml>",
-		Short: "Discover + diff + select transport; print the plan. No data moves.",
-		Args:  cobra.ExactArgs(1),
-	}
-	cmd.Flags().String("out", "", "write the plan to this file (json)")
-	cmd.Flags().Bool("explain", false, "print the transport selector's scoring detail")
-	cmd.Flags().Bool("checksum", false, "force checksum-level diffing during planning")
-	cmd.RunE = notImplemented("plan")
-	return cmd
-}
-
 func newRunCmd(g *Globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run <spec.yaml>",
