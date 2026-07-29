@@ -85,22 +85,6 @@ func newConfigCmd(g *Globals) *cobra.Command {
 // `movexa --help` always shows the full intended surface, and every step
 // after the first is "replace a stub", never "add a new leaf to the tree".
 
-func newRunCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "run <spec.yaml>",
-		Short: "Execute a plan (discover, transfer, verify)",
-		Args:  cobra.ExactArgs(1),
-	}
-	cmd.Flags().Bool("detach", false, "enqueue and return immediately")
-	cmd.Flags().Int("parallelism", 0, "override options.concurrency from the spec")
-	cmd.Flags().String("bwlimit", "", "e.g. 100MiB/s; overrides options.bw_limit")
-	cmd.Flags().String("transport", "auto", "auto|stream|rsync|croc|multipart|servercopy")
-	cmd.Flags().Bool("watch", false, "stream live progress (SSE) until the run finishes")
-	cmd.Flags().Bool("atomic", false, "roll back fully on fatal failure instead of leaving a partial result")
-	cmd.RunE = notImplemented("run")
-	return cmd
-}
-
 func newResumeCmd(g *Globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "resume [run-id]",
@@ -109,20 +93,6 @@ func newResumeCmd(g *Globals) *cobra.Command {
 	cmd.Flags().Bool("last", false, "resume the most recent non-finished run")
 	cmd.Flags().Bool("watch", false, "stream live progress until the run finishes")
 	cmd.RunE = notImplemented("resume")
-	return cmd
-}
-
-func newVerifyCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "verify <run-id>",
-		Short: "Re-check content + metadata for a completed or in-progress run",
-	}
-	cmd.Flags().Bool("last", false, "verify the most recent run")
-	cmd.Flags().String("level", "L1", "L0 (size) | L1 (content) | L2 (+perms/mtime) | L3 (+xattr/ACL)")
-	cmd.Flags().String("algo", "blake3", "blake3|sha256")
-	cmd.Flags().Bool("repair", false, "re-transfer only the chunks that fail verification")
-	cmd.Flags().Bool("json", false, "machine-readable output")
-	cmd.RunE = notImplemented("verify")
 	return cmd
 }
 

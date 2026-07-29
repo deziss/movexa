@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 
 	"github.com/google/uuid"
@@ -41,6 +42,56 @@ type PlanResult struct {
 	Src, Dst connector.Session
 }
 
+// Endpoints bundles everything OpenEndpoints resolved: the live Sessions
+// (what callers move bytes through), the parsed Endpoints, and the
+// Connectors themselves (needed for Capabilities() when building a
+// transport.Profile — see planWithSessions).
+type Endpoints struct {
+	Src, Dst         connector.Session
+	SrcEp, DstEp     connector.Endpoint
+	SrcConn, DstConn connector.Connector
+}
+
+// Close closes both sessions, ignoring individual errors — used on cleanup
+// paths where the caller already has a more specific error to report.
+func (ep Endpoints) Close() {
+	if ep.Src != nil {
+		ep.Src.Close()
+	}
+	if ep.Dst != nil {
+		ep.Dst.Close()
+	}
+}
+
+// OpenEndpoints opens jobSpec's source and destination as live Sessions —
+// the shared "connect to both sides" step Plan, and standalone `movexa
+// verify`/`movexa resume` invocations (which don't have Plan's Sessions
+// sitting around from the same process), all need. On error, whichever
+// session DID open successfully is closed before returning, so callers
+// never need to guess whether cleanup is required on the error path.
+func (e *Engine) OpenEndpoints(ctx context.Context, jobSpec movexatypes.JobSpec) (Endpoints, error) {
+	srcEp, srcConn, err := connector.OpenURI(jobSpec.Source.URI, jobSpec.Source.Secret)
+	if err != nil {
+		return Endpoints{}, fmt.Errorf("engine: source: %w", err)
+	}
+	src, err := srcConn.Open(ctx, srcEp)
+	if err != nil {
+		return Endpoints{}, fmt.Errorf("engine: open source %s: %w", srcEp, err)
+	}
+
+	dstEp, dstConn, err := connector.OpenURI(jobSpec.Dest.URI, jobSpec.Dest.Secret)
+	if err != nil {
+		src.Close()
+		return Endpoints{}, fmt.Errorf("engine: dest: %w", err)
+	}
+	dst, err := dstConn.Open(ctx, dstEp)
+	if err != nil {
+		src.Close()
+		return Endpoints{}, fmt.Errorf("engine: open dest %s: %w", dstEp, err)
+	}
+	return Endpoints{Src: src, Dst: dst, SrcEp: srcEp, DstEp: dstEp, SrcConn: srcConn, DstConn: dstConn}, nil
+}
+
 // Plan runs Discover+Plan for jobSpec against runID (already created via
 // Store.CreateRun by the caller — see internal/cli/plan.go). It opens both
 // endpoints, streams both trees (see discoverAll's Phase 1 in-memory
@@ -49,30 +100,14 @@ type PlanResult struct {
 // persists plan_items and transfer_items, and transitions the run to
 // 'planned'. See docs/ENGINE.md's Plan section.
 func (e *Engine) Plan(ctx context.Context, runID uuid.UUID, jobSpec movexatypes.JobSpec) (PlanResult, error) {
-	srcEp, srcConn, err := connector.OpenURI(jobSpec.Source.URI, jobSpec.Source.Secret)
+	ep, err := e.OpenEndpoints(ctx, jobSpec)
 	if err != nil {
-		return PlanResult{}, fmt.Errorf("engine: source: %w", err)
-	}
-	src, err := srcConn.Open(ctx, srcEp)
-	if err != nil {
-		return PlanResult{}, fmt.Errorf("engine: open source %s: %w", srcEp, err)
+		return PlanResult{}, err
 	}
 
-	dstEp, dstConn, err := connector.OpenURI(jobSpec.Dest.URI, jobSpec.Dest.Secret)
+	result, err := e.planWithSessions(ctx, runID, jobSpec, ep.SrcEp, ep.DstEp, ep.SrcConn, ep.DstConn, ep.Src, ep.Dst)
 	if err != nil {
-		src.Close()
-		return PlanResult{}, fmt.Errorf("engine: dest: %w", err)
-	}
-	dst, err := dstConn.Open(ctx, dstEp)
-	if err != nil {
-		src.Close()
-		return PlanResult{}, fmt.Errorf("engine: open dest %s: %w", dstEp, err)
-	}
-
-	result, err := e.planWithSessions(ctx, runID, jobSpec, srcEp, dstEp, srcConn, dstConn, src, dst)
-	if err != nil {
-		src.Close()
-		dst.Close()
+		ep.Close()
 		return PlanResult{}, err
 	}
 	return result, nil
@@ -264,7 +299,7 @@ func fileProfileFrom(sizes []int64) transport.FileProfile {
 		return transport.FileProfile{}
 	}
 	sorted := append([]int64(nil), sizes...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	slices.Sort(sorted)
 
 	var total, largest int64
 	for _, s := range sorted {
@@ -288,10 +323,7 @@ func fileProfileFrom(sizes []int64) transport.FileProfile {
 // selector rule can ever fire, and croc isn't registered until a later
 // build step anyway.
 func networkProfile(src, dst connector.Caps) transport.NetworkProfile {
-	worse := src.Location
-	if dst.Location > worse {
-		worse = dst.Location
-	}
+	worse := max(src.Location, dst.Location)
 	class := transport.NetLAN
 	if worse >= connector.LocalityWAN {
 		class = transport.NetWAN
@@ -335,14 +367,8 @@ func itemModeFor(transportName string, profile transport.Profile, size int64) mo
 // chunks per item, clamped to [minChunkSize, maxChunkSize]. Only meaningful
 // for ItemChunked/ItemMultipart items — callers don't need it for ItemWhole.
 func chunkSizeFor(size int64) int64 {
-	cs := size / targetChunks
-	if cs < minChunkSize {
-		cs = minChunkSize
-	}
-	if cs > maxChunkSize {
-		cs = maxChunkSize
-	}
-	return cs
+	cs := max(size/targetChunks, minChunkSize)
+	return min(cs, maxChunkSize)
 }
 
 func countOps(items []movexatypes.PlanItem) movexatypes.PlanCounts {
