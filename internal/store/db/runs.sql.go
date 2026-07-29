@@ -18,7 +18,7 @@ SET status = 'running', worker_id = $1, lease_expires = now() + make_interval(se
     started_at = COALESCE(started_at, now())
 WHERE id = (
     SELECT r.id FROM runs r
-    WHERE r.status IN ('planned', 'running')
+    WHERE r.status IN ('planned', 'running', 'verifying')
       AND (r.lease_expires IS NULL OR r.lease_expires < now())
     ORDER BY r.started_at NULLS FIRST
     FOR UPDATE SKIP LOCKED
@@ -34,10 +34,12 @@ type ClaimRunParams struct {
 
 // The queue-claim query: SKIP LOCKED means concurrent workers never block on
 // each other and never double-claim the same run. A run is claimable when
-// it's planned (fresh work) or running with an expired lease (an orphan from
-// a crashed/killed worker — see docs/adr/0002 for why the NEW claimant must
-// still reconcile against the real destination before trusting any of this
-// run's existing transfer_items/chunk_state).
+// it's planned (fresh work), verifying (Verify/Repair don't take or renew a
+// lease themselves — see SetRunVerifying — so a run sitting in this status
+// is never actively lease-protected), or running with an expired lease (an
+// orphan from a crashed/killed worker — see docs/adr/0002 for why the NEW
+// claimant must still reconcile against the real destination before
+// trusting any of this run's existing transfer_items/chunk_state).
 func (q *Queries) ClaimRun(ctx context.Context, db DBTX, arg ClaimRunParams) (Run, error) {
 	row := db.QueryRow(ctx, claimRun, arg.WorkerID, arg.LeaseSeconds)
 	var i Run
@@ -65,7 +67,7 @@ UPDATE runs
 SET status = 'running', worker_id = $2, lease_expires = now() + make_interval(secs => $3::float8),
     started_at = COALESCE(started_at, now())
 WHERE id = $1
-  AND status IN ('planned', 'running')
+  AND status IN ('planned', 'running', 'verifying')
   AND (lease_expires IS NULL OR lease_expires < now())
 RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
 `
@@ -76,9 +78,9 @@ type ClaimRunByIDParams struct {
 	LeaseSeconds float64   `json:"lease_seconds"`
 }
 
-// Claim a SPECIFIC run (explicit `movexa resume <run-id>`), with the same
-// fencing semantics as ClaimRun — fails to match (0 rows) if another worker
-// already holds a live lease on it.
+// Claim a SPECIFIC run (explicit `movexa resume`/`verify --repair`), with
+// the same fencing semantics and claimable-status set as ClaimRun — fails to
+// match (0 rows) if another worker already holds a live lease on it.
 func (q *Queries) ClaimRunByID(ctx context.Context, db DBTX, arg ClaimRunByIDParams) (Run, error) {
 	row := db.QueryRow(ctx, claimRunByID, arg.ID, arg.WorkerID, arg.LeaseSeconds)
 	var i Run

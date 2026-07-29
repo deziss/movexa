@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,14 +25,19 @@ import (
 // DefaultLeaseSeconds is how long a claimed run's lease is valid before it's
 // considered orphaned and reclaimable by another worker. The owning worker
 // is expected to renew well before this elapses (every ~10s — a 3x safety
-// margin) — see internal/worker.
+// margin) — see internal/worker. Overridable per-Store via
+// MOVEXA_LEASE_SECONDS (e.g. the e2e kill-9 test sets it to 1 so it doesn't
+// have to wait out a production-sized lease before resuming) — this only
+// changes the DURATION of the fencing window, never the fencing check
+// itself; see docs/adr/0002-dest-as-source-of-truth-resume.md.
 const DefaultLeaseSeconds = 30
 
 // Store is the single entrypoint internal/engine, internal/worker, and
 // internal/api use to read/write job/run/transfer state.
 type Store struct {
-	pool *pgxpool.Pool
-	q    *db.Queries
+	pool         *pgxpool.Pool
+	q            *db.Queries
+	leaseSeconds float64
 }
 
 // Open connects to Postgres and verifies the connection with a ping. It does
@@ -46,7 +53,13 @@ func Open(ctx context.Context, dbURL string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
 	}
-	return &Store{pool: pool, q: db.New()}, nil
+	leaseSeconds := float64(DefaultLeaseSeconds)
+	if v := os.Getenv("MOVEXA_LEASE_SECONDS"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			leaseSeconds = f
+		}
+	}
+	return &Store{pool: pool, q: db.New(), leaseSeconds: leaseSeconds}, nil
 }
 
 // Close releases the connection pool. Safe to call once, on shutdown.
@@ -194,7 +207,7 @@ func (s *Store) SetRunPlanned(ctx context.Context, runID uuid.UUID, transport st
 func (s *Store) ClaimRun(ctx context.Context, workerID string) (db.Run, error) {
 	return s.q.ClaimRun(ctx, s.pool, db.ClaimRunParams{
 		WorkerID:     nullString(workerID),
-		LeaseSeconds: DefaultLeaseSeconds,
+		LeaseSeconds: s.leaseSeconds,
 	})
 }
 
@@ -205,7 +218,7 @@ func (s *Store) ClaimRunByID(ctx context.Context, runID uuid.UUID, workerID stri
 	return s.q.ClaimRunByID(ctx, s.pool, db.ClaimRunByIDParams{
 		ID:           runID,
 		WorkerID:     nullString(workerID),
-		LeaseSeconds: DefaultLeaseSeconds,
+		LeaseSeconds: s.leaseSeconds,
 	})
 }
 
@@ -217,7 +230,7 @@ func (s *Store) RenewLease(ctx context.Context, runID uuid.UUID, workerID string
 	n, err := s.q.RenewLease(ctx, s.pool, db.RenewLeaseParams{
 		ID:           runID,
 		WorkerID:     nullString(workerID),
-		LeaseSeconds: DefaultLeaseSeconds,
+		LeaseSeconds: s.leaseSeconds,
 	})
 	return n > 0, err
 }

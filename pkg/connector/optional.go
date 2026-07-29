@@ -77,6 +77,26 @@ type RandomWriter interface {
 	io.WriterAt
 }
 
+// PartialReader is implemented by a connector that stages writes somewhere
+// engine-visible before Commit publishes them (e.g. local/sftp's
+// `.movexa-partial` temp file) and can expose that staging content for
+// resume reconciliation — see docs/adr/0002-dest-as-source-of-truth-resume.md.
+// The engine uses this to RE-VERIFY each chunk a stale checkpoint claims is
+// done by re-reading and re-hashing it from the real staged bytes, never by
+// trusting the checkpoint row alone. Connectors with no meaningful "partial"
+// concept (most whole-object-PUT backends, and anything using
+// MultipartResumer instead — S3's resume goes through ListParts, not this)
+// simply don't implement it; resume for their chunked items just restarts
+// from scratch, which is correct, just not granular.
+type PartialReader interface {
+	// StatPartial reports the staged (not-yet-committed) object's current
+	// size, or ErrNotFound if no write is in progress for key.
+	StatPartial(ctx context.Context, key string) (Object, error)
+	// NewPartialReader reads a byte range from the staged content, with the
+	// same off/length semantics as Session.NewReader.
+	NewPartialReader(ctx context.Context, key string, off, length int64) (io.ReadCloser, error)
+}
+
 // SnapshotID identifies a point-in-time snapshot a Snapshotter created.
 type SnapshotID string
 

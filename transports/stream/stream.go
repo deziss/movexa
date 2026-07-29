@@ -101,6 +101,7 @@ func (t *Transport) transferWhole(ctx context.Context, task transport.Task, writ
 // order via the plain io.Writer path.
 func (t *Transport) transferChunkedSequential(ctx context.Context, task transport.Task, writer connector.Writer, chunkSize int64, ck transport.CheckpointSink, prog chan<- transport.Progress) (transport.Result, error) {
 	plans := transport.PlanChunks(task.SrcObj.Size, chunkSize)
+	doneDigests := doneChunkDigests(task.Resume)
 	overall := blake3.New()
 	var written int64
 
@@ -109,6 +110,18 @@ func (t *Transport) transferChunkedSequential(ctx context.Context, task transpor
 			_ = writer.Abort(ctx)
 			return transport.Result{}, err
 		}
+
+		// Already reconciled-good on the destination (see
+		// docs/adr/0002-dest-as-source-of-truth-resume.md): the bytes are
+		// already correctly in place on disk, so skip re-transfer but still
+		// fold the digest into the Merkle root and report it as progress.
+		if leafDigest, ok := doneDigests[p.PartNum]; ok {
+			overall.Write(leafDigest)
+			written += p.Length
+			reportProgress(prog, task.DstKey, written, task.SrcObj.Size)
+			continue
+		}
+
 		leafDigest, n, err := copyOneChunk(ctx, task, writer, p)
 		if err != nil {
 			_ = writer.Abort(ctx)
@@ -133,19 +146,52 @@ func (t *Transport) transferChunkedSequential(ctx context.Context, task transpor
 	return transport.Result{Object: obj, Digest: digest, Bytes: written}, nil
 }
 
+// doneChunkDigests indexes a (possibly nil) ResumeToken's DoneChunks by part
+// number for O(1) lookup during a chunked transfer.
+func doneChunkDigests(r *transport.ResumeToken) map[int][]byte {
+	if r == nil || len(r.DoneChunks) == 0 {
+		return nil
+	}
+	m := make(map[int][]byte, len(r.DoneChunks))
+	for _, c := range r.DoneChunks {
+		m[c.PartNum] = c.Digest
+	}
+	return m
+}
+
 // transferChunkedParallel fans chunk work out across a bounded worker pool,
 // each worker reading its own chunk range from the source and WriteAt-ing
 // into the shared destination Writer — safe because chunks are disjoint
 // byte ranges (see connector.RandomWriter's doc comment).
 func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.Task, writer connector.Writer, rw connector.RandomWriter, chunkSize int64, ck transport.CheckpointSink, prog chan<- transport.Progress) (transport.Result, error) {
 	plans := transport.PlanChunks(task.SrcObj.Size, chunkSize)
+	doneDigests := doneChunkDigests(task.Resume)
+
+	leaves := make([][]byte, len(plans))
+	var written int64
+	var doneCount int64
+
+	// Seed everything the engine already reconciled as good on the
+	// destination (see docs/adr/0002) — only the remainder goes through the
+	// worker pool below.
+	pending := make([]transport.ChunkRange, 0, len(plans))
+	for _, p := range plans {
+		if leafDigest, ok := doneDigests[p.PartNum]; ok {
+			leaves[p.PartNum-1] = leafDigest
+			written += p.Length
+			doneCount++
+			reportProgress(prog, task.DstKey, written, task.SrcObj.Size)
+			continue
+		}
+		pending = append(pending, p)
+	}
 
 	parallelism := task.Parallelism
 	if parallelism <= 0 {
 		parallelism = defaultParallelism
 	}
-	if parallelism > len(plans) {
-		parallelism = len(plans)
+	if parallelism > len(pending) {
+		parallelism = len(pending)
 	}
 
 	type chunkResult struct {
@@ -156,7 +202,7 @@ func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.
 	}
 
 	work := make(chan transport.ChunkRange)
-	results := make(chan chunkResult, len(plans))
+	results := make(chan chunkResult, len(pending))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -177,7 +223,7 @@ func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.
 	}
 	go func() {
 		defer close(work)
-		for _, p := range plans {
+		for _, p := range pending {
 			select {
 			case work <- p:
 			case <-ctx.Done():
@@ -190,10 +236,7 @@ func (t *Transport) transferChunkedParallel(ctx context.Context, task transport.
 		close(results)
 	}()
 
-	leaves := make([][]byte, len(plans))
-	var written int64
 	var firstErr error
-	var doneCount int64
 	for res := range results {
 		if res.err != nil {
 			if firstErr == nil {

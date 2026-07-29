@@ -17,38 +17,6 @@ func notImplemented(cmdName string) func(cmd *cobra.Command, args []string) erro
 	}
 }
 
-func newCancelCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "cancel <run-id>",
-		Short: "Cooperatively cancel a run (rolls back if --atomic was used on run)",
-		Args:  cobra.ExactArgs(1),
-	}
-	cmd.RunE = notImplemented("cancel")
-	return cmd
-}
-
-func newTransportsCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "transports",
-		Short: "List registered transports and their fit rules",
-	}
-	cmd.RunE = notImplemented("transports")
-	return cmd
-}
-
-func newJobsCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "jobs",
-		Short: "Manage saved job definitions",
-	}
-	cmd.AddCommand(
-		&cobra.Command{Use: "list", RunE: notImplemented("jobs list")},
-		&cobra.Command{Use: "get <id>", Args: cobra.ExactArgs(1), RunE: notImplemented("jobs get")},
-		&cobra.Command{Use: "rm <id>", Args: cobra.ExactArgs(1), RunE: notImplemented("jobs rm")},
-	)
-	return cmd
-}
-
 func newWorkerCmd(g *Globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "worker",
@@ -69,68 +37,11 @@ func newGCCmd(g *Globals) *cobra.Command {
 	return cmd
 }
 
-func newConfigCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "config", Short: "Manage movexa's local config file"}
-	cmd.AddCommand(
-		&cobra.Command{Use: "init", RunE: notImplemented("config init")},
-		&cobra.Command{Use: "show", RunE: notImplemented("config show")},
-		&cobra.Command{Use: "set <key> <value>", Args: cobra.ExactArgs(2), RunE: notImplemented("config set")},
-	)
-	return cmd
-}
-
 // --- Commands below are stubbed here only until their build step lands, at
 // which point they move to a dedicated file (plan.go, run.go, ...) and this
 // declaration is deleted. Keeping the CLI tree fully wired from step 1 means
 // `movexa --help` always shows the full intended surface, and every step
 // after the first is "replace a stub", never "add a new leaf to the tree".
-
-func newResumeCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "resume [run-id]",
-		Short: "Reconcile against the real destination and continue a killed run",
-	}
-	cmd.Flags().Bool("last", false, "resume the most recent non-finished run")
-	cmd.Flags().Bool("watch", false, "stream live progress until the run finishes")
-	cmd.RunE = notImplemented("resume")
-	return cmd
-}
-
-func newStatusCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "status [run-id]",
-		Short: "Show run status: state, bytes, speed, ETA, retries",
-	}
-	cmd.Flags().Bool("last", false, "show the most recent run")
-	cmd.Flags().Bool("watch", false, "live-update via SSE instead of a single snapshot")
-	cmd.RunE = notImplemented("status")
-	return cmd
-}
-
-func newCpCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "cp <src-uri> <dst-uri>",
-		Short: "Ad-hoc copy — wraps an ephemeral one-shot job",
-		Args:  cobra.ExactArgs(2),
-	}
-	cmd.RunE = notImplemented("cp")
-	return cmd
-}
-
-func newConnectorsCmd(g *Globals) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "connectors",
-		Short: "List registered connectors and their capability matrix",
-	}
-	cmd.Flags().Bool("json", false, "machine-readable output")
-	cmd.AddCommand(&cobra.Command{
-		Use:  "describe <scheme>",
-		Args: cobra.ExactArgs(1),
-		RunE: notImplemented("connectors describe"),
-	})
-	cmd.RunE = notImplemented("connectors")
-	return cmd
-}
 
 func newServeCmd(g *Globals) *cobra.Command {
 	cmd := &cobra.Command{

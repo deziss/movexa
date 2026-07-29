@@ -136,3 +136,54 @@ func equal(a, b []string) bool {
 	}
 	return true
 }
+
+// TestNewWriterDoesNotTruncateOnReopen guards a bug found while designing
+// Resume: a second NewWriter call against the SAME key+total (exactly what
+// resume reconciliation does against a crashed run's staging file) must NOT
+// destroy bytes a prior attempt already wrote — only Commit's rename should
+// ever make old content disappear. Regresses connectors/local/local.go's
+// removal of O_TRUNC.
+func TestNewWriterDoesNotTruncateOnReopen(t *testing.T) {
+	root := t.TempDir()
+	sess := openSession(t, root)
+	ctx := context.Background()
+	const total = 20
+
+	w1, err := sess.NewWriter(ctx, "resume.bin", 0, total, connector.Object{})
+	if err != nil {
+		t.Fatalf("first NewWriter: %v", err)
+	}
+	rw1, ok := w1.(connector.RandomWriter)
+	if !ok {
+		t.Fatal("local Writer does not implement RandomWriter")
+	}
+	firstChunk := []byte("AAAAAAAAAA") // bytes [0,10)
+	if _, err := rw1.WriteAt(firstChunk, 0); err != nil {
+		t.Fatalf("WriteAt (first attempt): %v", err)
+	}
+	// Simulate a crash: no Commit, no Abort — the staging file is just left
+	// on disk, exactly like a killed process would leave it.
+
+	w2, err := sess.NewWriter(ctx, "resume.bin", 0, total, connector.Object{})
+	if err != nil {
+		t.Fatalf("second NewWriter (resume): %v", err)
+	}
+	rw2 := w2.(connector.RandomWriter)
+	secondChunk := []byte("BBBBBBBBBB") // bytes [10,20) — the chunk the first attempt never got to.
+	if _, err := rw2.WriteAt(secondChunk, 10); err != nil {
+		t.Fatalf("WriteAt (resumed attempt): %v", err)
+	}
+
+	if _, err := w2.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(root, "resume.bin"))
+	if err != nil {
+		t.Fatalf("read committed file: %v", err)
+	}
+	want := "AAAAAAAAAABBBBBBBBBB"
+	if string(got) != want {
+		t.Fatalf("committed content = %q, want %q (first attempt's bytes must survive the second NewWriter call)", got, want)
+	}
+}

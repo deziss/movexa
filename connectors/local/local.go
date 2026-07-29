@@ -173,11 +173,16 @@ func (s *Session) NewWriter(_ context.Context, key string, off, total int64, _ c
 		return nil, fmt.Errorf("local: mkdir for %s: %w", key, err)
 	}
 	tmp := dst + partialSuffix
-	flags := os.O_CREATE | os.O_WRONLY
-	if off == 0 {
-		flags |= os.O_TRUNC
-	}
-	f, err := os.OpenFile(tmp, flags, 0o644)
+	// Deliberately no O_TRUNC: NewWriter is called again, against the SAME
+	// staging file, when Resume reconciles a crashed run (see
+	// docs/adr/0002-dest-as-source-of-truth-resume.md) — truncating here
+	// would destroy exactly the already-written bytes resume is trying to
+	// preserve. Sizing is handled entirely by Truncate(total) below, which
+	// is idempotent: called again with the SAME total on an already-correct-
+	// size file, it changes nothing (Linux truncate(2) only touches bytes
+	// outside the new size). A fresh transfer just gets an empty file from
+	// O_CREATE, so this has no effect on the non-resume path either.
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("local: open staging file for %s: %w", key, err)
 	}
@@ -335,6 +340,42 @@ func (s *Session) CopyFrom(_ context.Context, src connector.Session, srcKey, dst
 		return connector.Object{}, err
 	}
 	return objectFromInfo(dstKey, info), nil
+}
+
+// StatPartial and NewPartialReader implement connector.PartialReader — they
+// read the SAME `.movexa-partial` staging file NewWriter writes to, letting
+// resume re-verify already-checkpointed chunks against what's actually on
+// disk before trusting them (docs/adr/0002).
+func (s *Session) StatPartial(_ context.Context, key string) (connector.Object, error) {
+	path := s.fullPath(key) + partialSuffix
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return connector.Object{}, fmt.Errorf("%w: no partial for %s", connector.ErrNotFound, key)
+		}
+		return connector.Object{}, err
+	}
+	return objectFromInfo(key, info), nil
+}
+
+func (s *Session) NewPartialReader(_ context.Context, key string, off, length int64) (io.ReadCloser, error) {
+	f, err := os.Open(s.fullPath(key) + partialSuffix)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: no partial for %s", connector.ErrNotFound, key)
+		}
+		return nil, err
+	}
+	if off > 0 {
+		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("local: seek partial %s to %d: %w", key, off, err)
+		}
+	}
+	if length <= 0 {
+		return f, nil
+	}
+	return &limitedReadCloser{r: io.LimitReader(f, length), c: f}, nil
 }
 
 func (s *Session) Checksum(_ context.Context, key string, algo connector.HashAlgo) ([]byte, error) {

@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"text/tabwriter"
 
 	"github.com/google/uuid"
@@ -35,15 +37,12 @@ func newVerifyCmd(g *Globals) *cobra.Command {
 	cmd.Flags().BoolVar(&last, "last", false, "verify the most recent run")
 	cmd.Flags().StringVar(&level, "level", "L1", "L0 (size) | L1 (content) | L2 (+perms/mtime) | L3 (+xattr/ACL)")
 	cmd.Flags().StringVar(&algo, "algo", "blake3", "blake3|sha256")
-	cmd.Flags().BoolVar(&repair, "repair", false, "re-transfer only the chunks that fail verification (reserved — needs Resume, not yet implemented)")
+	cmd.Flags().BoolVar(&repair, "repair", false, "re-transfer whichever items fail verification (Phase 1: whole item, not a surgical single-chunk patch — see docs/DEFERRED.md)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "machine-readable output")
 	return cmd
 }
 
 func runVerify(cmd *cobra.Command, g *Globals, runIDArg string, last bool, levelFlag, algoFlag string, repair, jsonOut bool) error {
-	if repair {
-		return fmt.Errorf("--repair requires the Resume stage, not yet implemented")
-	}
 	if runIDArg == "" && !last {
 		return fmt.Errorf("specify a run-id or pass --last")
 	}
@@ -78,7 +77,21 @@ func runVerify(cmd *cobra.Command, g *Globals, runIDArg string, last bool, level
 
 	level := movexatypes.VerifyLevel(levelFlag)
 	algo := connector.HashAlgo(algoFlag)
-	results, err := e.VerifyRun(ctx, run.ID, ep.Src, ep.Dst, level, algo)
+
+	var results []movexatypes.VerifyResult
+	if repair {
+		workerID := fmt.Sprintf("cli-repair-%d", os.Getpid())
+		results, err = e.Repair(ctx, run.ID, workerID, ep.Src, ep.Dst, level, algo, engine.TransferOptions{Parallelism: jobSpec.Options.Concurrency})
+		if errors.Is(err, engine.ErrNotClaimable) {
+			// Same reasoning as internal/cli/resume.go: repair claims the
+			// run just like resume does, and a claim failure means nothing
+			// was touched — safe to just report and let the caller retry,
+			// not a reason to treat the run as newly broken.
+			return err
+		}
+	} else {
+		results, err = e.VerifyRun(ctx, run.ID, ep.Src, ep.Dst, level, algo)
+	}
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}

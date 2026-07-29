@@ -43,9 +43,23 @@ type Transport interface {
 // PartETags, or a verified byte offset into a partial local file) — see
 // docs/adr/0002-dest-as-source-of-truth-resume.md.
 type ResumeToken struct {
-	UploadID       string               // set when resuming a connector.MultipartResumer upload.
-	UploadedParts  []connector.PartETag // authoritative parts already on the destination (from ListParts).
-	VerifiedOffset int64                // set when resuming a positional-write connector: bytes verified good.
+	UploadID      string               // set when resuming a connector.MultipartResumer upload.
+	UploadedParts []connector.PartETag // authoritative parts already on the destination (from ListParts) — S3/multipart path.
+
+	// DoneChunks is the connector-agnostic equivalent for chunked (non-
+	// multipart) transports: chunks the engine has RE-VERIFIED against the
+	// real destination (not just trusted from a stale checkpoint row — see
+	// docs/adr/0002) before this attempt started. A Transport must skip
+	// re-transferring these and fold Digest into the overall Merkle root at
+	// PartNum's position, exactly as if it had just transferred them.
+	DoneChunks []DoneChunk
+}
+
+// DoneChunk is one chunk the engine has already verified durable and
+// correct on the destination.
+type DoneChunk struct {
+	PartNum int
+	Digest  []byte
 }
 
 // Task describes one object's transfer.

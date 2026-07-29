@@ -53,8 +53,12 @@ func (e *Engine) Transfer(ctx context.Context, runID uuid.UUID, src, dst connect
 		return fmt.Errorf("engine: transport %q is not registered in this build", store.StrOrEmpty(run.Transport))
 	}
 
-	var bytesDone int64
-	var itemsDone int32
+	// Seed from the run's already-recorded progress, not zero — Resume calls
+	// Transfer again for whatever's left pending after reconciling the
+	// active/verifying set, and must not clobber the progress already
+	// earned (including by this same run before a crash).
+	bytesDone := run.BytesDone
+	itemsDone := run.ItemsDone
 	var failures []ItemFailure
 
 	for {
