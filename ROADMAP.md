@@ -55,5 +55,5 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 ## Longer-term / exploratory
 
 - AI migration advisor (transport/chunk-size/parallelism recommendation) — the scored transport selector already persists its decision + reason, giving this a data source from day one.
-- Cross-host content-addressed dedup (Phase 1 dedup is local-destination-only).
+- Cross-host content-addressed dedup, once local dedup itself is wired into the transfer path (`internal/dedup`'s FastCDC chunker exists and is tested; nothing calls it yet — see docs/DEFERRED.md).
 - E2E client-side encryption envelope (AES-256-GCM / ChaCha20) — crypto package stub exists, not wired into the transfer path yet.
