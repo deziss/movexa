@@ -49,9 +49,6 @@ func runRun(cmd *cobra.Command, g *Globals, specPath string, f runFlags) error {
 	// Fail loudly rather than silently accepting a flag whose safety/
 	// resource-limit implication we can't actually honor yet — see
 	// docs/DEFERRED.md.
-	if f.detach {
-		return fmt.Errorf("--detach requires internal/worker + the job queue, not yet implemented")
-	}
 	if f.bwlimit != "" {
 		return fmt.Errorf("--bwlimit requires a rate limiter, not yet implemented")
 	}
@@ -93,6 +90,16 @@ func runRun(cmd *cobra.Command, g *Globals, specPath string, f runFlags) error {
 	fmt.Fprintf(out, "run %s: %d to create, %d to update, %d to delete, %d unchanged — %d bytes total (transport: %s)\n",
 		run.ID, result.Plan.Counts.Create, result.Plan.Counts.Update, result.Plan.Counts.Delete, result.Plan.Counts.Skip,
 		result.Plan.TotalBytes, result.Plan.Transport)
+
+	if f.detach {
+		// Leave the run in 'planned' status (never claim/transfer here) for
+		// a separately-running `movexa worker` (or an API server's embedded
+		// one) to pick up via the normal SKIP LOCKED claim loop. The
+		// deferred Src/Dst.Close() above still fires on return — this
+		// process isn't the one that will move any bytes.
+		fmt.Fprintf(out, "enqueued run %s (job %q) — a `movexa worker` process will pick it up\n", run.ID, jobSpec.Name)
+		return nil
+	}
 
 	// Claim the run under a synthetic worker id even though this is a
 	// synchronous, unqueued execution — this is what stamps started_at/

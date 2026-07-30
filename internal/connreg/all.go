@@ -8,6 +8,11 @@ package connreg
 
 import (
 	_ "github.com/deziss/movexa/connectors/local"
+	_ "github.com/deziss/movexa/connectors/s3"
+	_ "github.com/deziss/movexa/connectors/sftp"
 
+	_ "github.com/deziss/movexa/transports/croc"
+	_ "github.com/deziss/movexa/transports/multipart"
+	_ "github.com/deziss/movexa/transports/servercopy"
 	_ "github.com/deziss/movexa/transports/stream"
 )

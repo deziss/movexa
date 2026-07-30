@@ -61,6 +61,18 @@ func (b *batchingSink) CommitChunk(ctx context.Context, c transport.Chunk) error
 	return nil
 }
 
+// SetUploadID implements transport.CheckpointSink by persisting uploadID to
+// this item's dst_temp column — reused for exactly the same "where a
+// crash-recovered resume finds its anchor" purpose local's staging file path
+// serves, except an upload ID can't be recomputed from the key so it must be
+// written durably before any part upload starts (see CheckpointSink's doc
+// comment). Called at most once per item (a fresh multipart upload only
+// happens once); safe to call outside the batching path since it's a single
+// direct write, not something worth coalescing.
+func (b *batchingSink) SetUploadID(ctx context.Context, uploadID string) error {
+	return b.store.SetTransferItemDstTemp(ctx, b.itemID, uploadID)
+}
+
 // Flush writes whatever's pending right now. Safe to call even with nothing
 // pending (a no-op) — the engine calls this once explicitly after an item's
 // transfer completes, to guarantee every chunk is durable before checking

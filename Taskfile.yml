@@ -23,7 +23,15 @@ tasks:
   test:
     desc: Unit + integration tests (race detector, coverage)
     cmds:
-      - go test -race -cover ./...
+      # -p 1: many packages' tests share ONE Postgres (this dev/CI instance)
+      # as a real integration resource, and at least one package (queue)
+      # deliberately claims every claimable run to get a clean baseline for
+      # its own assertions — safe within that package, but running packages'
+      # test binaries concurrently (Go's default) lets that claim steal a
+      # run another package's test just created. -p 1 serializes package
+      # execution, which is the standard fix for shared-integration-resource
+      # test suites; it costs wall-clock time, not correctness headroom.
+      - go test -p 1 -race -cover ./...
 
   test:e2e:
     desc: End-to-end tests (needs postgres+minio+sshd — see docker-compose.yml), including kill-9 resume

@@ -38,7 +38,11 @@ func TestResumeReVerifiesRatherThanTrustingCheckpoints(t *testing.T) {
 	}
 
 	jobSpec := movexatypes.JobSpec{
-		Version: "1", Name: "resume-test", Mode: movexatypes.ModeOneshot,
+		// Pinned to "stream": this test's whole point is per-chunk resume
+		// reconciliation, which requires an actually-chunked item — "auto"
+		// would now pick servercopy for same-backend file://->file://
+		// (transports/servercopy is registered), which never chunks at all.
+		Version: "1", Name: "resume-test", Mode: movexatypes.ModeOneshot, Transport: "stream",
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}

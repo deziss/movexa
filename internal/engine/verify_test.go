@@ -100,7 +100,11 @@ func TestVerifyItemPinpointsBadChunk(t *testing.T) {
 	}
 
 	jobSpec := movexatypes.JobSpec{
-		Version: "1", Name: "verify3", Mode: movexatypes.ModeOneshot,
+		// Pinned to "stream": this test's whole point is pinpointing a bad
+		// CHUNK, which requires an actually-chunked item — "auto" would now
+		// pick servercopy for same-backend file://->file:// (transports/
+		// servercopy is registered), which never chunks at all.
+		Version: "1", Name: "verify3", Mode: movexatypes.ModeOneshot, Transport: "stream",
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}

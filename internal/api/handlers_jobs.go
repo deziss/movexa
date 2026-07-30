@@ -1,0 +1,197 @@
+package api
+
+import (
+	"io"
+	"net/http"
+
+	"github.com/deziss/movexa/internal/spec"
+	"github.com/deziss/movexa/internal/store"
+	"github.com/deziss/movexa/internal/store/db"
+	"github.com/deziss/movexa/pkg/movexatypes"
+)
+
+// handleCreateJob accepts a raw YAML or JSON JobSpec body — internal/spec.
+// Decode already handles both (it's the same decoder `movexa run`/`plan`
+// use for a spec file), applying the same defaults/validation the CLI gets.
+func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read body: %v", err)
+		return
+	}
+	jobSpec, err := spec.Decode(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid job spec: %v", err)
+		return
+	}
+
+	principal := PrincipalFromContext(r.Context())
+	job, err := s.store.CreateJob(r.Context(), jobSpec.Name, jobSpec, jobSpec.Schedule, principal.Sub)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create job: %v", err)
+		return
+	}
+	s.audit(r.Context(), "job.create", job.ID.String(), map[string]any{"name": job.Name})
+	writeJSON(w, http.StatusCreated, CreateJobResponse{ID: job.ID})
+}
+
+func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := s.store.ListJobs(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list jobs: %v", err)
+		return
+	}
+	dtos := make([]JobDTO, 0, len(jobs))
+	for _, j := range jobs {
+		dto, err := jobDTOFrom(j)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "decode job %s: %v", j.ID, err)
+			return
+		}
+		dtos = append(dtos, dto)
+	}
+	writeJSON(w, http.StatusOK, dtos)
+}
+
+func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
+	id, err := parseUUIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	job, err := s.store.GetJob(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "job %s: %v", id, err)
+		return
+	}
+	dto, err := jobDTOFrom(job)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decode job %s: %v", id, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
+}
+
+func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
+	id, err := parseUUIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	ok, err := s.store.DeleteJob(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete job: %v", err)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusNotFound, "no job %s", id)
+		return
+	}
+	s.audit(r.Context(), "job.delete", id.String(), nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePlanJob runs Discover+Plan synchronously (it's a dry-run — no bytes
+// move, so unlike a real transfer there's no reason to make the caller poll
+// for it) and returns the materialized plan. A fresh run+job-linked Endpoints
+// pair is opened and closed within this one request; the run stays in
+// 'planned' status afterward for a follow-up POST .../runs to pick up.
+func (s *Server) handlePlanJob(w http.ResponseWriter, r *http.Request) {
+	jobID, err := parseUUIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	job, err := s.store.GetJob(r.Context(), jobID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "job %s: %v", jobID, err)
+		return
+	}
+	jobSpec, err := jobSpecFromJob(job)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+
+	run, err := s.store.CreateRun(r.Context(), jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create run: %v", err)
+		return
+	}
+	result, err := s.engine.Plan(r.Context(), run.ID, jobSpec)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "plan: %v", err)
+		return
+	}
+	defer result.Src.Close()
+	defer result.Dst.Close()
+
+	s.audit(r.Context(), "job.plan", jobID.String(), map[string]any{"run_id": result.Plan.RunID})
+	writeJSON(w, http.StatusOK, PlanResponse{
+		RunID:      result.Plan.RunID,
+		Transport:  result.Plan.Transport,
+		Reason:     result.Plan.Reason,
+		Counts:     planCountsViewFrom(result.Plan.Counts),
+		TotalBytes: result.Plan.TotalBytes,
+		Items:      planItemViewsFrom(result.Plan.Items),
+	})
+}
+
+// handleCreateRun plans (if not already done via a prior POST .../plan for
+// this exact job — Phase 1 always plans fresh here for simplicity, matching
+// `movexa run`'s own always-plan-then-transfer sequence) and launches the
+// transfer in the background, returning the run id immediately. Detach in
+// the request body is accepted for naming parity with `movexa run --detach`
+// but has no effect: an HTTP handler can never block on a full transfer
+// either way — see CreateRunRequest's doc comment.
+func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
+	jobID, err := parseUUIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	var req CreateRunRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "decode body: %v", err)
+		return
+	}
+
+	job, err := s.store.GetJob(r.Context(), jobID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "job %s: %v", jobID, err)
+		return
+	}
+	jobSpec, err := jobSpecFromJob(job)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+
+	run, err := s.store.CreateRun(r.Context(), jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create run: %v", err)
+		return
+	}
+	result, err := s.engine.Plan(r.Context(), run.ID, jobSpec)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "plan: %v", err)
+		return
+	}
+
+	if _, err := s.store.ClaimRunByID(r.Context(), run.ID, s.backgroundWorkerID("run")); err != nil {
+		result.Src.Close()
+		result.Dst.Close()
+		writeError(w, http.StatusConflict, "claim run: %v", err)
+		return
+	}
+
+	s.audit(r.Context(), "job.run", jobID.String(), map[string]any{"run_id": run.ID, "parallelism": req.Parallelism})
+	s.runInBackground(run.ID, jobSpec, result, req.Parallelism)
+
+	writeJSON(w, http.StatusAccepted, CreateRunResponse{RunID: run.ID})
+}
+
+// jobSpecFromJob decodes a stored db.Job's spec back into a movexatypes.JobSpec.
+func jobSpecFromJob(job db.Job) (movexatypes.JobSpec, error) {
+	return store.DecodeJobSpec(job)
+}

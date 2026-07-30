@@ -84,6 +84,56 @@ func TestSelectIsDeterministicAcrossRepeatedCalls(t *testing.T) {
 	}
 }
 
+func TestSelectPrefersMultipartOverStreamAboveFiveMiBThreshold(t *testing.T) {
+	registerOnce("stream")
+	registerOnce("multipart")
+
+	_, dec := selector.Select(transport.Profile{
+		Dst:   connector.Caps{Multipart: true},
+		Files: transport.FileProfile{LargestBytes: 6 << 20}, // just above the 5MiB threshold.
+	})
+	if dec.Transport != "multipart" {
+		t.Fatalf("Decision.Transport = %q, want multipart for a 6MiB largest file against a multipart-capable destination", dec.Transport)
+	}
+	if dec.Score != 85 {
+		t.Fatalf("Decision.Score = %d, want 85", dec.Score)
+	}
+}
+
+// TestSelectMultipartThresholdMatchesEnginePlanThreshold guards the
+// regression this rule exists to prevent: the threshold here must stay at
+// 5MiB (internal/engine/plan.go's multipartThreshold, S3's own multipart
+// minimum part size), not some much larger cutoff. S3 has no
+// connector.PartialReader, so "multipart" is the only transport that gives
+// an S3 destination real crash-resumability (via connector.MultipartResumer.
+// ListParts) — gating it behind a large threshold would silently leave
+// mid-sized S3 uploads with no resume path at all.
+func TestSelectMultipartThresholdMatchesEnginePlanThreshold(t *testing.T) {
+	registerOnce("stream")
+	registerOnce("multipart")
+
+	_, dec := selector.Select(transport.Profile{
+		Dst:   connector.Caps{Multipart: true},
+		Files: transport.FileProfile{LargestBytes: 50 << 20}, // well above 5MiB, well below the old 256MiB cutoff.
+	})
+	if dec.Transport != "multipart" {
+		t.Fatalf("Decision.Transport = %q, want multipart for a 50MiB largest file — the threshold must be 5MiB, not 256MiB", dec.Transport)
+	}
+}
+
+func TestSelectDoesNotPickMultipartBelowThreshold(t *testing.T) {
+	registerOnce("stream")
+	registerOnce("multipart")
+
+	_, dec := selector.Select(transport.Profile{
+		Dst:   connector.Caps{Multipart: true},
+		Files: transport.FileProfile{LargestBytes: 1 << 20}, // 1MiB, below the 5MiB threshold.
+	})
+	if dec.Transport != "stream" {
+		t.Fatalf("Decision.Transport = %q, want stream for a 1MiB largest file (below the multipart threshold)", dec.Transport)
+	}
+}
+
 func TestSelectUnregisteredTransportRuleIsSkipped(t *testing.T) {
 	registerOnce("stream")
 	// "syncthing" is never registered in Phase 1 (see docs/DEFERRED.md) —

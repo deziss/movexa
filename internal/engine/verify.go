@@ -55,8 +55,14 @@ func (e *Engine) VerifyItem(ctx context.Context, src, dst connector.Session, ite
 		return e.persistVerification(ctx, result)
 	}
 
-	// L1: content.
-	if movexatypes.ItemMode(item.Mode) == movexatypes.ItemChunked {
+	// L1: content. Chunked AND multipart items both have per-part chunk_state
+	// rows and were checkpointed as a Merkle root (blake3 of each part's leaf
+	// digest, in order) — NOT a straight hash of the raw bytes — so both must
+	// go through the per-chunk comparison path. Only ItemWhole/ItemServerSide
+	// items were hashed as one continuous stream and can be compared via a
+	// single whole-object re-hash.
+	mode := movexatypes.ItemMode(item.Mode)
+	if mode == movexatypes.ItemChunked || mode == movexatypes.ItemMultipart {
 		badChunks, err := e.verifyChunkedContent(ctx, dst, item, algo)
 		if err != nil {
 			result.OK = false

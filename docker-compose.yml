@@ -3,8 +3,6 @@
 # docker-compose.override.yml instead (docker compose automatically layers
 # both files when present; if you only run this file directly with
 # `-f docker-compose.yml`, the override is not applied).
-version: "3.9"
-
 services:
   postgres:
     image: postgres:18.3-alpine

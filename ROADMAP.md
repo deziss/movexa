@@ -9,7 +9,8 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 - [x] Chunked parallel transfer with adaptive chunk sizing + BLAKE3 Merkle verify
 - [x] Crash-safe resume (destination-authoritative reconciliation)
 - [x] Connectors: `file://`, `sftp://`, `s3://`
-- [x] Transports: stream, multipart, server-side copy, rsync (LAN), croc (WAN seam)
+- [x] Transports: stream, multipart, server-side copy, croc (WAN seam)
+- [ ] rsync (LAN accelerator) — deferred to Phase 2; `sftp://` is fully functional today via `stream`, just without the LAN delta-transfer speedup
 - [x] CLI (cobra): plan/run/resume/verify/status/ls/cp/cancel/connectors/serve/worker/gc
 - [x] REST API (chi) + SSE live progress
 - [x] Web UI stub (jobs list, run detail, live progress)
@@ -19,7 +20,7 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 
 - [ ] SMB, NFS, WebDAV, FTP connectors
 - [ ] croc promoted from WAN-seam to fully tuned primary WAN transport
-- [ ] rsync transport hardened (delta-xfer tuning, bandwidth-aware chunk sizing)
+- [ ] rsync transport (LAN accelerator for `sftp://`, shelled out per AGENTS.md's licensing note) — implement, then tune delta-xfer and bandwidth-aware chunk sizing
 - [ ] HCL job-spec adapter (alongside YAML) into the existing `JobSpec` struct
 
 ## Phase 3 — Cloud

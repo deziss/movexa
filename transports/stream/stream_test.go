@@ -35,6 +35,8 @@ func (r *recordingSink) CommitChunk(_ context.Context, c transport.Chunk) error 
 	return nil
 }
 
+func (r *recordingSink) SetUploadID(context.Context, string) error { return nil }
+
 func (r *recordingSink) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

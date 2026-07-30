@@ -75,7 +75,11 @@ jobs:
       - name: unit tests (race)
         env:
           MOVEXA_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
-        run: go test -race -cover ./...
+        # -p 1: packages share one Postgres service container as a real
+        # integration resource; see Taskfile.yml's `test` target for why
+        # this must be serialized, not run with Go's default cross-package
+        # parallelism.
+        run: go test -p 1 -race -cover ./...
 
   e2e-tests:
     runs-on: ubuntu-latest
@@ -101,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: "1.26" }
-      - name: start MinIO (services: block can't pass a command; run it directly)
+      - name: "start MinIO (services: block can't pass a command; run it directly)"
         run: |
           docker run -d --name minio -p 9000:9000 -p 9001:9001 \
             -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=password123 \

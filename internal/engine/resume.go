@@ -33,31 +33,23 @@ import (
 // response is simply to retry later.
 var ErrNotClaimable = errors.New("engine: run is not claimable for resume")
 
-// Resume reclaims runID for workerID (ClaimRunByID — the fencing check: this
-// fails with pgx.ErrNoRows if another worker already holds a live lease on
-// it), reconciles every item this run left active/verifying against the
-// REAL destination, and then continues via Transfer for whatever's still
-// pending. src and dst must be freshly opened Sessions for this run's
-// endpoints (the caller — internal/cli/resume.go — opens them the same way
-// `run` does).
-func (e *Engine) Resume(ctx context.Context, runID uuid.UUID, workerID string, src, dst connector.Session, opts TransferOptions) error {
-	if _, err := e.Store.ClaimRunByID(ctx, runID, workerID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: %s (another worker holds a live lease on it, or it isn't in a resumable state)", ErrNotClaimable, runID)
-		}
-		return fmt.Errorf("engine: claim run for resume: %w", err)
-	}
-
-	run, err := e.Store.GetRun(ctx, runID)
-	if err != nil {
-		return fmt.Errorf("engine: get run: %w", err)
-	}
+// RunClaimed drives an already-claimed run to completion: if it has any
+// active/verifying items (a prior attempt was interrupted), it reconciles
+// them against the real destination exactly like Resume does, then
+// continues via Transfer for whatever's still pending. If it has NO
+// active/verifying items (a genuinely fresh run, never previously
+// attempted), this is equivalent to a plain Transfer. Callers that have
+// ALREADY claimed run (e.g. internal/worker's claim loop) call this instead
+// of Resume, which claims for itself and would fail against a lease this
+// same worker just set — leases aren't reentrant. See
+// docs/adr/0002-dest-as-source-of-truth-resume.md.
+func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.Session, opts TransferOptions) error {
 	tr := transport.Get(store.StrOrEmpty(run.Transport))
 	if tr == nil {
 		return fmt.Errorf("engine: transport %q is not registered in this build", store.StrOrEmpty(run.Transport))
 	}
 
-	items, err := e.Store.ListItemsForResume(ctx, runID)
+	items, err := e.Store.ListItemsForResume(ctx, run.ID)
 	if err != nil {
 		return fmt.Errorf("engine: list items for resume: %w", err)
 	}
@@ -67,7 +59,8 @@ func (e *Engine) Resume(ctx context.Context, runID uuid.UUID, workerID string, s
 	var failures []ItemFailure
 
 	for _, item := range items {
-		if movexatypes.ItemMode(item.Mode) != movexatypes.ItemChunked {
+		mode := movexatypes.ItemMode(item.Mode)
+		if mode != movexatypes.ItemChunked && mode != movexatypes.ItemMultipart {
 			// Whole-item transfers are small by construction (chunking only
 			// kicks in above the chunk-size threshold — see
 			// docs/ENGINE.md's Plan section) — granular resume isn't worth
@@ -98,7 +91,7 @@ func (e *Engine) Resume(ctx context.Context, runID uuid.UUID, workerID string, s
 
 		bytesDone += item.Size
 		itemsDone++
-		if err := e.Store.UpdateRunProgress(ctx, runID, bytesDone, itemsDone); err != nil {
+		if err := e.Store.UpdateRunProgress(ctx, run.ID, bytesDone, itemsDone); err != nil {
 			return fmt.Errorf("engine: update run progress: %w", err)
 		}
 	}
@@ -106,29 +99,60 @@ func (e *Engine) Resume(ctx context.Context, runID uuid.UUID, workerID string, s
 	// Whatever this run never even started (still 'pending') continues
 	// through the normal claim loop — Transfer's own progress seeding (from
 	// the run row, just updated above) makes this safe to call again.
-	if err := e.Transfer(ctx, runID, src, dst, opts); err != nil {
+	if err := e.Transfer(ctx, run.ID, src, dst, opts); err != nil {
 		failures = append(failures, ItemFailure{SrcKey: "(remaining pending items)", Err: err})
 	}
 
 	if len(failures) > 0 {
-		return fmt.Errorf("engine: resume of run %s had %d failure(s): %w", runID, len(failures), errors.Join(failureErrors(failures)...))
+		return fmt.Errorf("engine: resume of run %s had %d failure(s): %w", run.ID, len(failures), errors.Join(failureErrors(failures)...))
 	}
 	return nil
 }
 
-// reconcileChunkedItem rebuilds a transport.ResumeToken for one chunked item
-// by RE-VERIFYING each checkpointed-done chunk against the real destination
-// content — never by trusting chunk_state rows alone. Returns a nil token
-// (meaning "restart fully, nothing trusted") when the destination doesn't
-// implement connector.PartialReader, when nothing was ever staged, or when
-// no chunk survives re-verification.
+// Resume reclaims runID for workerID (ClaimRunByID — the fencing check: this
+// fails with pgx.ErrNoRows if another worker already holds a live lease on
+// it) and drives it to completion via RunClaimed: reconciling every item
+// this run left active/verifying against the REAL destination, then
+// continuing via Transfer for whatever's still pending. src and dst must be
+// freshly opened Sessions for this run's endpoints (the caller —
+// internal/cli/resume.go — opens them the same way `run` does).
+//
+// Resume is for callers that have NOT already claimed the run themselves
+// (the synchronous CLI path, invoked fresh each time). A caller that already
+// holds the lease from its own claim — internal/worker's claim loop, which
+// claims via the generic Store.ClaimRun — must call RunClaimed directly
+// instead: claiming a second time here would see the lease that same caller
+// just set as still live and fail, since leases aren't reentrant.
+func (e *Engine) Resume(ctx context.Context, runID uuid.UUID, workerID string, src, dst connector.Session, opts TransferOptions) error {
+	run, err := e.Store.ClaimRunByID(ctx, runID, workerID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: %s (another worker holds a live lease on it, or it isn't in a resumable state)", ErrNotClaimable, runID)
+		}
+		return fmt.Errorf("engine: claim run for resume: %w", err)
+	}
+	return e.RunClaimed(ctx, run, src, dst, opts)
+}
+
+// reconcileChunkedItem rebuilds a transport.ResumeToken for one chunked or
+// multipart item by consulting the REAL destination — never by trusting
+// chunk_state/dst_temp rows alone. Dispatches to reconcileMultipartItem for
+// an ItemMultipart item (S3 and equivalents, anchored on ListParts) and
+// handles the connector.PartialReader-staged case (local/sftp, anchored on
+// re-reading and re-hashing the staging file) itself. Returns a nil token
+// (meaning "restart fully, nothing trusted") whenever nothing usable was
+// found — never an error for that case, since a from-scratch restart is
+// always a safe, if unoptimized, outcome.
 func (e *Engine) reconcileChunkedItem(ctx context.Context, dst connector.Session, item db.TransferItem) (*transport.ResumeToken, error) {
+	if movexatypes.ItemMode(item.Mode) == movexatypes.ItemMultipart {
+		return e.reconcileMultipartItem(ctx, dst, item)
+	}
+
 	pr, ok := dst.(connector.PartialReader)
 	if !ok {
-		// No partial-staging concept on this connector (e.g. a future S3
-		// connector resumes through MultipartResumer.ListParts instead, a
-		// separate path not yet wired here — see docs/adr/0003 and
-		// docs/ROADMAP.md). Restart fully.
+		// No partial-staging concept on this connector and not a multipart
+		// item either — nothing this engine knows how to reconcile from.
+		// Restart fully.
 		return nil, nil
 	}
 
@@ -183,6 +207,46 @@ func (e *Engine) reconcileChunkedItem(ctx context.Context, dst connector.Session
 		return nil, nil
 	}
 	return &transport.ResumeToken{DoneChunks: done}, nil
+}
+
+// reconcileMultipartItem rebuilds a transport.ResumeToken for one
+// ItemMultipart item by calling connector.MultipartResumer.ListParts —
+// whatever it reports is authoritative over chunk_state/dst_temp on its own
+// (see docs/adr/0002-dest-as-source-of-truth-resume.md): there is nothing to
+// re-hash locally the way local's staging-file path does, since the
+// destination itself is the only place these bytes ever exist prior to
+// CompleteUpload. Returns a nil token (restart fully — safe, just not
+// granular) when dst isn't actually a MultipartResumer, no upload ID was
+// ever durably recorded (crashed before transports/multipart's SetUploadID
+// call landed), or the upload has no parts yet.
+func (e *Engine) reconcileMultipartItem(ctx context.Context, dst connector.Session, item db.TransferItem) (*transport.ResumeToken, error) {
+	mr, ok := dst.(connector.MultipartResumer)
+	if !ok {
+		return nil, nil
+	}
+	uploadID := store.StrOrEmpty(item.DstTemp)
+	if uploadID == "" {
+		return nil, nil
+	}
+	parts, err := mr.ListParts(ctx, item.DstKey, uploadID)
+	if err != nil {
+		// Connector-agnostic: engine can't check for a provider-specific
+		// "no such upload" code without importing connector internals (see
+		// docs/ARCHITECTURE.md's ownership rules), so only ErrNotFound gets
+		// the friendly "restart fully" treatment here — anything else fails
+		// this item loudly rather than guessing, per AGENTS.md's "a silently-
+		// corrupt resume is worse than a slow one." See docs/DEFERRED.md for
+		// the known gap this leaves (connectors/s3's ListParts doesn't yet
+		// wrap a missing upload as ErrNotFound).
+		if errors.Is(err, connector.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list parts for upload %s of %s: %w", uploadID, item.SrcKey, err)
+	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	return &transport.ResumeToken{UploadID: uploadID, UploadedParts: parts}, nil
 }
 
 // rehashPartialChunk re-reads exactly [off, off+length) from the

@@ -1,0 +1,376 @@
+package api_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/deziss/movexa/internal/api"
+	"github.com/deziss/movexa/internal/store"
+	"github.com/deziss/movexa/pkg/movexatypes"
+
+	_ "github.com/deziss/movexa/internal/connreg"
+)
+
+const testToken = "test-token"
+
+func testServer(t *testing.T) (*httptest.Server, *store.Store) {
+	t.Helper()
+	url := os.Getenv("MOVEXA_TEST_DB_URL")
+	if url == "" {
+		url = "postgres://movexa:movexa@localhost:55433/movexa_db?sslmode=disable"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := store.Open(ctx, url)
+	if err != nil {
+		t.Skipf("no reachable test Postgres at %s: %v", url, err)
+	}
+	t.Cleanup(s.Close)
+
+	t.Setenv("MOVEXA_API_TOKEN", testToken)
+	srv := api.New(s)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts, s
+}
+
+func authedRequest(t *testing.T, method, url string, body []byte) *http.Request {
+	t.Helper()
+	var r *http.Request
+	var err error
+	if body != nil {
+		r, err = http.NewRequest(method, url, bytes.NewReader(body))
+	} else {
+		r, err = http.NewRequest(method, url, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer "+testToken)
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateJobAndGetIt(t *testing.T) {
+	ts, _ := testServer(t)
+	srcRoot, dstRoot := t.TempDir(), t.TempDir()
+
+	specYAML := fmt.Sprintf("version: \"1\"\nname: api-test-job\nsource: { uri: %q }\ndest: { uri: %q }\nmode: oneshot\n",
+		"file://"+srcRoot, "file://"+dstRoot)
+
+	resp, err := http.DefaultClient.Do(authedRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs", []byte(specYAML)))
+	if err != nil {
+		t.Fatalf("POST /jobs: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /jobs status = %d, want 201", resp.StatusCode)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if created.ID == "" {
+		t.Fatal("created.ID is empty")
+	}
+
+	getResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodGet, ts.URL+"/api/v1/jobs/"+created.ID, nil))
+	if err != nil {
+		t.Fatalf("GET /jobs/{id}: %v", err)
+	}
+	defer getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /jobs/{id} status = %d, want 200", getResp.StatusCode)
+	}
+	var job struct {
+		Name string              `json:"name"`
+		Spec movexatypes.JobSpec `json:"spec"`
+	}
+	if err := json.NewDecoder(getResp.Body).Decode(&job); err != nil {
+		t.Fatalf("decode job: %v", err)
+	}
+	if job.Name != "api-test-job" {
+		t.Fatalf("job.Name = %q, want api-test-job", job.Name)
+	}
+}
+
+func TestPlanRunAndPollToDone(t *testing.T) {
+	ts, _ := testServer(t)
+	srcRoot, dstRoot := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(srcRoot, "hello.txt"), "hello api")
+
+	specYAML := fmt.Sprintf("version: \"1\"\nname: api-run-test\nsource: { uri: %q }\ndest: { uri: %q }\nmode: oneshot\n",
+		"file://"+srcRoot, "file://"+dstRoot)
+
+	createResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs", []byte(specYAML)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer createResp.Body.Close()
+	var created struct {
+		ID string `json:"id"`
+	}
+	json.NewDecoder(createResp.Body).Decode(&created)
+
+	runResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs/"+created.ID+"/runs", nil))
+	if err != nil {
+		t.Fatalf("POST /jobs/{id}/runs: %v", err)
+	}
+	defer runResp.Body.Close()
+	if runResp.StatusCode != http.StatusAccepted {
+		body, _ := json.Marshal(runResp)
+		t.Fatalf("POST /jobs/{id}/runs status = %d, want 202 (%v)", runResp.StatusCode, string(body))
+	}
+	var runCreated struct {
+		RunID string `json:"run_id"`
+	}
+	if err := json.NewDecoder(runResp.Body).Decode(&runCreated); err != nil {
+		t.Fatalf("decode run response: %v", err)
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var status string
+	for time.Now().Before(deadline) {
+		getResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodGet, ts.URL+"/api/v1/runs/"+runCreated.RunID, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run struct {
+			Status string `json:"status"`
+		}
+		json.NewDecoder(getResp.Body).Decode(&run)
+		getResp.Body.Close()
+		status = run.Status
+		if status == "done" || status == "failed" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if status != "done" {
+		t.Fatalf("final run status = %q, want done", status)
+	}
+
+	got, err := os.ReadFile(filepath.Join(dstRoot, "hello.txt"))
+	if err != nil || string(got) != "hello api" {
+		t.Fatalf("dest content = %q, %v; want %q, nil", got, err, "hello api")
+	}
+}
+
+func TestRunProgressSSEEmitsAtLeastOneEvent(t *testing.T) {
+	ts, _ := testServer(t)
+	srcRoot, dstRoot := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(srcRoot, "a.txt"), "aaa")
+
+	specYAML := fmt.Sprintf("version: \"1\"\nname: api-sse-test\nsource: { uri: %q }\ndest: { uri: %q }\nmode: oneshot\n",
+		"file://"+srcRoot, "file://"+dstRoot)
+	createResp, _ := http.DefaultClient.Do(authedRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs", []byte(specYAML)))
+	var created struct {
+		ID string `json:"id"`
+	}
+	json.NewDecoder(createResp.Body).Decode(&created)
+	createResp.Body.Close()
+
+	runResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs/"+created.ID+"/runs", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runCreated struct {
+		RunID string `json:"run_id"`
+	}
+	json.NewDecoder(runResp.Body).Decode(&runCreated)
+	runResp.Body.Close()
+
+	req := authedRequest(t, http.MethodGet, ts.URL+"/api/v1/runs/"+runCreated.RunID+"/progress", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req = req.WithContext(ctx)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET .../progress: %v", err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	sawData := false
+	for scanner.Scan() {
+		if strings.HasPrefix(scanner.Text(), "data: ") {
+			sawData = true
+			break
+		}
+	}
+	if !sawData {
+		t.Fatal("never received a data: event from the progress stream")
+	}
+
+	// The background transfer this run's POST launched keeps running after
+	// this test function returns (a tiny local file finishes almost
+	// instantly, but the goroutine is still in flight when this line runs).
+	// Give it a moment before t.Cleanup closes this test's store pool out
+	// from under it — otherwise its final SetRunStatus call logs a spurious
+	// "closed pool" error. Cosmetic only (nothing here asserts on it), but
+	// worth keeping the test output clean.
+	time.Sleep(200 * time.Millisecond)
+}
+
+func TestCancelClaimableRun(t *testing.T) {
+	ts, s := testServer(t)
+	srcRoot, dstRoot := t.TempDir(), t.TempDir()
+
+	job, err := s.CreateJob(context.Background(), "api-cancel-test", movexatypes.JobSpec{
+		Version: "1", Name: "api-cancel-test", Mode: movexatypes.ModeOneshot,
+		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
+		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
+	}, "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.CreateRun(context.Background(), job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// CreateRun leaves status='planning', which ClaimRunByID's claimable set
+	// deliberately excludes (see internal/store/queries/runs.sql) — a real
+	// cancel only ever targets a run that already went through Plan
+	// ('planned') or beyond. Force that state directly rather than running a
+	// full Plan for this narrow test's purpose, matching the same pattern
+	// internal/engine/resume_test.go and internal/store/store_test.go use.
+	if _, err := s.Pool().Exec(context.Background(), `UPDATE runs SET status = 'planned' WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.DefaultClient.Do(authedRequest(t, http.MethodPost, ts.URL+"/api/v1/runs/"+run.ID.String()+"/cancel", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST cancel status = %d, want 200", resp.StatusCode)
+	}
+
+	final, err := s.GetRun(context.Background(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != "cancelled" {
+		t.Fatalf("final status = %q, want cancelled", final.Status)
+	}
+}
+
+func TestConnectorsAndTransportsCatalog(t *testing.T) {
+	ts, _ := testServer(t)
+
+	resp, err := http.DefaultClient.Do(authedRequest(t, http.MethodGet, ts.URL+"/api/v1/connectors", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var conns []struct {
+		Scheme string `json:"scheme"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&conns); err != nil {
+		t.Fatal(err)
+	}
+	if len(conns) == 0 {
+		t.Fatal("GET /connectors returned an empty list")
+	}
+
+	tResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodGet, ts.URL+"/api/v1/transports", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tResp.Body.Close()
+	var transports []struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(tResp.Body).Decode(&transports); err != nil {
+		t.Fatal(err)
+	}
+	if len(transports) == 0 {
+		t.Fatal("GET /transports returned an empty list")
+	}
+}
+
+func TestProtectedRouteRejectsMissingToken(t *testing.T) {
+	ts, _ := testServer(t)
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/jobs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no-token GET /jobs status = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestHealthzAndReadyzAreUnauthenticated(t *testing.T) {
+	ts, _ := testServer(t)
+
+	for _, path := range []string{"/healthz", "/readyz"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s (no token) status = %d, want 200", path, resp.StatusCode)
+		}
+	}
+}
+
+// TestMetricsEndpointServesPrometheusFormat guards against a regression back
+// to the 501 placeholder handleMetrics used to be — see internal/observ's
+// package doc comment on this route being a "natural, low-risk follow-up"
+// that was left unwired until now.
+func TestMetricsEndpointServesPrometheusFormat(t *testing.T) {
+	ts, _ := testServer(t)
+
+	resp, err := http.Get(ts.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"movexa_bytes_transferred_total", "movexa_active_runs"} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("GET /metrics body missing %q; got:\n%s", want, body)
+		}
+	}
+}

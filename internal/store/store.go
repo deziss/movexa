@@ -610,3 +610,42 @@ func (s *Store) ListAuditLog(ctx context.Context, target string, limit int32) ([
 	}
 	return s.q.ListAuditLog(ctx, s.pool, db.ListAuditLogParams{Target: nullString(target), RowLimit: limit})
 }
+
+// --- Blocks (dedup index) -------------------------------------------------
+//
+// Phase 1 local-destination-only content-addressed dedup index — see
+// docs/DEFERRED.md's "Cross-host content-addressed dedup" row and
+// internal/dedup's package doc comment. A blocks row means "this
+// destination already holds these bytes," nothing more; there is no
+// cross-host or cross-tenant matching in Phase 1.
+
+// GetBlock looks up a previously-seen block by its content hash. Returns
+// (db.Block{}, pgx.ErrNoRows) if this destination has never recorded this
+// exact block before — the caller's cue to actually write the bytes rather
+// than skip them.
+func (s *Store) GetBlock(ctx context.Context, hash []byte) (db.Block, error) {
+	return s.q.GetBlock(ctx, s.pool, hash)
+}
+
+// UpsertBlock registers one reference to hash: a first sighting creates the
+// row with refcount=1 and dst_ref as given; every later sighting of the
+// same hash increments refcount and leaves the ORIGINAL dst_ref in place
+// (the bytes it already points to on this destination are still what this
+// hash means — a later caller with the same hash has nothing new to write).
+func (s *Store) UpsertBlock(ctx context.Context, hash []byte, length int64, dstRef string) (db.Block, error) {
+	return s.q.UpsertBlock(ctx, s.pool, db.UpsertBlockParams{
+		Hash: hash, LengthB: length, DstRef: dstRef,
+	})
+}
+
+// DeleteBlock removes a block's index entry outright (e.g. a future
+// `movexa gc`). Phase 1 has no path that decrements refcount, so there's no
+// "refcount reached zero" trigger yet — this is a direct, full removal, not
+// a decrement. As with DeleteJob/DeleteConnectorConfig above, journaling
+// this as an audit_log entry is the CALLER's responsibility (Store's CRUD
+// wrappers don't know the acting user) — see AGENTS.md's destructive-
+// operation rule.
+func (s *Store) DeleteBlock(ctx context.Context, hash []byte) (bool, error) {
+	n, err := s.q.DeleteBlock(ctx, s.pool, hash)
+	return n > 0, err
+}

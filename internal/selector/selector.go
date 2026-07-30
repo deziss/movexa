@@ -37,9 +37,29 @@ func Select(p transport.Profile) (transport.Transport, transport.Decision) {
 	}
 
 	if p.SameBackend && p.Src.ServerCopy && p.Dst.ServerCopy {
+		// Generic on purpose (not S3-specific): this is what covers a
+		// same-bucket/same-account s3://->s3:// copy once the s3 connector
+		// reports ServerCopy:true, exactly the same way it already covers a
+		// same-filesystem local->local copy. Finer-grained same-bucket/
+		// same-account detection isn't representable at this layer (Profile
+		// carries Caps, not endpoint identity) — connectors/s3's CanCopyFrom/
+		// CopyFrom is the actual safety net; an incompatible cross-account
+		// CopyObject call just fails there and surfaces as a normal transfer
+		// error, same as connectors/local's cross-device reflink fallback.
 		add("servercopy", 100, "same backend, both sides support server-side copy — no bytes traverse Movexa")
 	}
-	if p.Dst.Multipart && p.Files.LargestBytes > 256<<20 {
+	if p.Dst.Multipart && p.Files.LargestBytes > 5<<20 {
+		// 5MiB matches internal/engine/plan.go's multipartThreshold (S3's own
+		// multipart minimum part size) and transports/multipart's own
+		// fitThreshold — keep these three in sync. Deliberately NOT 256MiB or
+		// some other "only huge files" cutoff: S3 has no connector.
+		// PartialReader, so "multipart" is the ONLY transport that gives an
+		// S3 destination genuine crash-resumability (via
+		// connector.MultipartResumer.ListParts — see
+		// docs/adr/0002-dest-as-source-of-truth-resume.md). Gating this on a
+		// much larger threshold would silently leave every S3 upload between
+		// 5MiB and that cutoff with no resume path at all, restarting fully
+		// from scratch (through "stream") on any crash.
 		add("multipart", 85, "large object and destination supports multipart — per-part checkpoint/resume")
 	}
 	if p.Continuous {

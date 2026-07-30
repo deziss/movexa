@@ -78,8 +78,13 @@ func TestPlanAllCreatesOnEmptyDestination(t *testing.T) {
 	if result.Plan.Counts.Create != 2 {
 		t.Fatalf("Counts.Create = %d, want 2 (got %+v)", result.Plan.Counts.Create, result.Plan.Counts)
 	}
-	if result.Plan.Transport != "stream" {
-		t.Fatalf("Transport = %q, want stream (only registered transport)", result.Plan.Transport)
+	// Both sides are file:// (same backend, both report ServerCopy) and
+	// transports/servercopy is registered — it correctly wins over "stream"
+	// for a same-filesystem copy (see internal/selector's SameBackend rule);
+	// this assertion isn't this test's real point (Counts.Create is), so it
+	// just needs to be a real registered transport, not stream specifically.
+	if result.Plan.Transport != "servercopy" {
+		t.Fatalf("Transport = %q, want servercopy (same-backend file://->file://, both sides support server-side copy)", result.Plan.Transport)
 	}
 	if result.Plan.TotalBytes != 8 {
 		t.Fatalf("TotalBytes = %d, want 8 (3+5)", result.Plan.TotalBytes)
@@ -101,8 +106,11 @@ func TestPlanAllCreatesOnEmptyDestination(t *testing.T) {
 		t.Fatalf("len(transfer_items) = %d, want 2", len(items))
 	}
 	for _, it := range items {
-		if it.Mode != "whole" {
-			t.Errorf("item %s mode = %q, want whole (small files)", it.SrcKey, it.Mode)
+		// Servercopy items are always "serverside" regardless of size — a
+		// server-side copy is one atomic operation either way, unlike
+		// stream's size-based whole/chunked split.
+		if it.Mode != "serverside" {
+			t.Errorf("item %s mode = %q, want serverside (transport is servercopy)", it.SrcKey, it.Mode)
 		}
 		if it.Status != "pending" {
 			t.Errorf("item %s status = %q, want pending", it.SrcKey, it.Status)
@@ -256,7 +264,12 @@ func TestPlanChunksLargeFiles(t *testing.T) {
 	}
 
 	jobSpec := movexatypes.JobSpec{
-		Version: "1", Name: "t6", Mode: movexatypes.ModeOneshot,
+		// Pinned to "stream" rather than "auto": this test's whole point is
+		// the chunk-sizing decision for a large file, which servercopy
+		// (correctly preferred by "auto" for same-backend file://->file://
+		// since transports/servercopy was registered) never makes — it does
+		// one atomic same-filesystem copy regardless of size.
+		Version: "1", Name: "t6", Mode: movexatypes.ModeOneshot, Transport: "stream",
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}

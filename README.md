@@ -93,7 +93,7 @@ Full flag reference: `movexa <command> --help`.
 | Scheme | Status | Transports used |
 |---|---|---|
 | `file://` | ✅ Phase 1 | stream, same-fs reflink copy |
-| `sftp://` | ✅ Phase 1 | rsync (LAN), stream (fallback), croc (WAN) |
+| `sftp://` | ✅ Phase 1 | stream (rsync LAN accelerator deferred to Phase 2 — see docs/DEFERRED.md) |
 | `s3://` | ✅ Phase 1 | multipart, server-side copy |
 | SMB / NFS / WebDAV / FTP | 🔜 Phase 2 | — |
 | Azure Blob / GCS / Drive / Dropbox / OneDrive | 🔜 Phase 3 | — |

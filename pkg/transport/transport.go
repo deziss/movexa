@@ -108,6 +108,17 @@ type Chunk struct {
 // more often than that.
 type CheckpointSink interface {
 	CommitChunk(ctx context.Context, c Chunk) error
+
+	// SetUploadID durably records a freshly-obtained connector.MultipartResumer
+	// upload ID BEFORE any part upload begins — the multipart equivalent of a
+	// staging file's path being implicit in its key (see
+	// connector.PartialReader's doc comment): unlike that path, an upload ID
+	// is opaque and provider-assigned, so it cannot be recomputed on resume
+	// and MUST be persisted the instant it's known. A Transport implementing
+	// a multipart-style resume calls this exactly once per fresh (non-
+	// resumed) upload, right after obtaining the ID — see
+	// transports/multipart and docs/adr/0002-dest-as-source-of-truth-resume.md.
+	SetUploadID(ctx context.Context, uploadID string) error
 }
 
 // --- registry -----------------------------------------------------------

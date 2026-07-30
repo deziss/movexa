@@ -1,11 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/deziss/movexa/pkg/movexatypes"
@@ -403,5 +406,101 @@ func TestAuditLog(t *testing.T) {
 	}
 	if entries[0].Actor != "alice" || entries[0].Action != "job.create" {
 		t.Fatalf("entries[0] = %+v, want actor=alice action=job.create", entries[0])
+	}
+}
+
+// newBlockHash returns a fresh, effectively-unique hash for one test's use.
+// Unlike jobs/runs (which have no uniqueness constraint the test suite
+// relies on), blocks.hash is the table's PRIMARY KEY with real ON CONFLICT
+// semantics that would accumulate refcount across repeated `go test`
+// invocations against a persistent dev Postgres if tests reused a fixed
+// hash — a fresh uuid.New() per test call sidesteps that without needing
+// any table truncation between runs (matching this file's existing
+// convention of not resetting the DB between tests).
+func newBlockHash() []byte {
+	u := uuid.New()
+	return u[:]
+}
+
+func TestUpsertBlockAndGetBlockRoundTrip(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	hash := newBlockHash()
+	t.Cleanup(func() { s.DeleteBlock(context.Background(), hash) })
+
+	created, err := s.UpsertBlock(ctx, hash, 4096, "some/dst/path.bin")
+	if err != nil {
+		t.Fatalf("UpsertBlock (first): %v", err)
+	}
+	if created.Refcount != 1 {
+		t.Fatalf("Refcount after first UpsertBlock = %d, want 1", created.Refcount)
+	}
+	if created.DstRef != "some/dst/path.bin" || created.LengthB != 4096 {
+		t.Fatalf("created = %+v, want dst_ref=some/dst/path.bin length_b=4096", created)
+	}
+	if !bytes.Equal(created.Hash, hash) {
+		t.Fatalf("created.Hash = %x, want %x", created.Hash, hash)
+	}
+
+	got, err := s.GetBlock(ctx, hash)
+	if err != nil {
+		t.Fatalf("GetBlock: %v", err)
+	}
+	if got.Refcount != 1 || !bytes.Equal(got.Hash, hash) {
+		t.Fatalf("GetBlock = %+v, want refcount=1 hash=%x", got, hash)
+	}
+
+	// Upserting the SAME hash again must increment refcount, not error or
+	// duplicate the row — this is the whole point of the ON CONFLICT clause,
+	// and it must leave the ORIGINAL dst_ref in place (see blocks.sql).
+	again, err := s.UpsertBlock(ctx, hash, 4096, "a-different/dst/path.bin")
+	if err != nil {
+		t.Fatalf("UpsertBlock (second): %v", err)
+	}
+	if again.Refcount != 2 {
+		t.Fatalf("Refcount after second UpsertBlock = %d, want 2", again.Refcount)
+	}
+	if again.DstRef != "some/dst/path.bin" {
+		t.Fatalf("DstRef after second UpsertBlock = %q, want unchanged %q (original reference still valid)", again.DstRef, "some/dst/path.bin")
+	}
+
+	final, err := s.GetBlock(ctx, hash)
+	if err != nil {
+		t.Fatalf("GetBlock (after second upsert): %v", err)
+	}
+	if final.Refcount != 2 {
+		t.Fatalf("final Refcount = %d, want 2", final.Refcount)
+	}
+}
+
+func TestGetBlockMissingReturnsErrNoRows(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	_, err := s.GetBlock(ctx, newBlockHash())
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("GetBlock(unknown hash) = %v, want pgx.ErrNoRows", err)
+	}
+}
+
+func TestDeleteBlock(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	hash := newBlockHash()
+
+	if _, err := s.UpsertBlock(ctx, hash, 10, "x"); err != nil {
+		t.Fatalf("UpsertBlock: %v", err)
+	}
+	ok, err := s.DeleteBlock(ctx, hash)
+	if err != nil || !ok {
+		t.Fatalf("DeleteBlock = %v, %v; want true, nil", ok, err)
+	}
+	if _, err := s.GetBlock(ctx, hash); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("GetBlock after delete = %v, want pgx.ErrNoRows", err)
+	}
+
+	// Deleting an already-gone hash is a no-op, not an error.
+	ok, err = s.DeleteBlock(ctx, hash)
+	if err != nil || ok {
+		t.Fatalf("DeleteBlock (already deleted) = %v, %v; want false, nil", ok, err)
 	}
 }

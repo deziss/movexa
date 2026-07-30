@@ -1,0 +1,75 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"time"
+)
+
+// routes builds the full mux — see server.go's package doc comment on why
+// this is a plain net/http.ServeMux (Go 1.22+ method+wildcard patterns)
+// rather than chi: chi was specced but never actually present in go.mod
+// when this package was built, and ServeMux covers every route here without
+// a new dependency. /healthz, /readyz, /metrics are the only routes NOT
+// wrapped in Auth (see middleware.go's doc comment) — everything else,
+// reads included, requires a bearer token: this is a private orchestration
+// API, not a public one.
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
+
+	protected := func(h http.HandlerFunc) http.Handler { return s.Auth(h) }
+	mutating := func(h http.HandlerFunc) http.Handler { return s.Auth(RequireRole(RoleOperator)(h).ServeHTTP) }
+
+	mux.Handle("POST /api/v1/jobs", mutating(s.handleCreateJob))
+	mux.Handle("GET /api/v1/jobs", protected(s.handleListJobs))
+	mux.Handle("GET /api/v1/jobs/{id}", protected(s.handleGetJob))
+	mux.Handle("DELETE /api/v1/jobs/{id}", mutating(s.handleDeleteJob))
+	mux.Handle("POST /api/v1/jobs/{id}/plan", mutating(s.handlePlanJob))
+	mux.Handle("POST /api/v1/jobs/{id}/runs", mutating(s.handleCreateRun))
+
+	mux.Handle("GET /api/v1/runs", protected(s.handleListRuns))
+	mux.Handle("GET /api/v1/runs/{id}", protected(s.handleGetRun))
+	mux.Handle("GET /api/v1/runs/{id}/plan", protected(s.handleGetRunPlan))
+	mux.Handle("GET /api/v1/runs/{id}/items", protected(s.handleGetRunItems))
+	mux.Handle("GET /api/v1/runs/{id}/verify", protected(s.handleGetRunVerify))
+	mux.Handle("POST /api/v1/runs/{id}/cancel", mutating(s.handleCancelRun))
+	mux.Handle("POST /api/v1/runs/{id}/resume", mutating(s.handleResumeRun))
+	mux.Handle("POST /api/v1/runs/{id}/repair", mutating(s.handleRepairRun))
+	mux.Handle("GET /api/v1/runs/{id}/progress", protected(s.handleRunProgress))
+
+	mux.Handle("GET /api/v1/connectors", protected(s.handleListConnectors))
+	mux.Handle("GET /api/v1/connectors/{scheme}", protected(s.handleGetConnector))
+	mux.Handle("GET /api/v1/transports", protected(s.handleListTransports))
+
+	mux.Handle("GET /api/v1/endpoints/ls", protected(s.handleEndpointsLs))
+
+	return mux
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// handleReadyz additionally checks the database is actually reachable —
+// distinct from healthz (process is up) per the conventional liveness/
+// readiness split.
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.store.Pool().Ping(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "database unreachable: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+// handleMetrics serves internal/observ's Prometheus exposition-format
+// snapshot — see Server.metrics's doc comment for why this is the same
+// instance an embedded worker (internal/cli/serve.go) records into.
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	s.metrics.Handler().ServeHTTP(w, r)
+}
