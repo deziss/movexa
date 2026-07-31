@@ -109,6 +109,62 @@
 // transferWhole. This is a deliberate, documented Phase 1 limitation, not
 // an oversight — restarting the whole item is already the codebase's
 // standing convention for anything that isn't chunked.
+//
+// # Reliability: retries, relay supervision, and progress
+//
+// Three hardening properties on top of the Phase 1 shape above, added once
+// real end-to-end verification (relay + simultaneous send/receive
+// subprocesses rendezvousing over a freshly generated codephrase) showed
+// the PAKE handshake can fail transiently — e.g. a "could not secure
+// channel" / message-decode error with no other sign of misconfiguration —
+// even with known-good binaries and a private loopback relay. Nothing here
+// suggests this is common, but a WAN transport that gives up on the first
+// such hiccup is needlessly fragile:
+//
+//   - Retry is whole-attempt, not finer-grained: exported Transfer wraps
+//     unexported transferOnce in a bounded retry loop (maxAttempts, with
+//     exponential backoff between attempts — see retry). transferOnce
+//     internally calls ensureRelay and generates a fresh codephrase every
+//     time it runs, so each retry gets an entirely new relay (new ports,
+//     new password) and a new PAKE handshake rather than trying to resume
+//     whatever state the failed attempt left behind — there is no partial
+//     PAKE state worth salvaging, and a fresh relay avoids inheriting
+//     anything the previous attempt's relay subprocess was doing. Only
+//     exec.LookPath's binary-not-found check stays outside the loop: that
+//     failure is deterministic and retrying it would just add latency
+//     before an identical failure. Every other failure inside transferOnce
+//     is treated as potentially transient and retried up to maxAttempts
+//     times; retry reports Progress{Retries: attempt} on prog before each
+//     retry so callers watching progress can distinguish "slow" from
+//     "retrying."
+//   - Relay supervision: ensureRelay's returned stop func is guarded by a
+//     sync.Once so it is safe to both defer (the unconditional cleanup
+//     path, covering every early return) and call explicitly once more at
+//     the point transferOnce is about to report a failure — the second
+//     call is free (sync.Once just replays the cached result) and lets
+//     transferOnce ask "did the relay subprocess itself exit unexpectedly?"
+//     If so, that's very likely the real root cause of whatever confusing
+//     network error send/receive surfaced, and the returned error says so
+//     explicitly instead of leaving the caller to guess.
+//   - Progress is sourced from disk, not from parsing croc's own stdout.
+//     Empirically (see this package's own verification and croc's source),
+//     `croc send` prints TWO distinct progress bars sharing the same
+//     `\r`-repainted, percentage-and-humanized-bytes rendering: one for a
+//     local pre-flight content hash (its description literally starts with
+//     "Hashing "), and a separate one for the actual relay transfer (its
+//     description is just the filename — "stdin" for this package's piped
+//     invocation). Telling them apart means pattern-matching that
+//     description text, and even once told apart, the transfer bar's exact
+//     spacing/units/throttle are an internal presentation detail of a
+//     third-party CLI's third-party progress-bar dependency, not a
+//     contract either project promises to keep stable. Reporting hashing
+//     progress as if it were transfer progress would be actively
+//     misleading (100% hashed, 0 bytes actually sent). Instead,
+//     pollReceiveProgress periodically sums the size of whatever runReceive
+//     has written into recvDir so far and reports that as BytesDone —
+//     a direct, version-independent measurement of the exact thing
+//     Progress.BytesDone means, with SpeedBps derived from the delta
+//     between polls.
 package croc
 
 import (
@@ -169,6 +225,22 @@ const relayReadyTimeout = 5 * time.Second
 // failures this output realistically helps with.
 const maxCapturedOutput = 8 << 10
 
+// Retry/backoff tuning for Transfer's outer retry loop — see the package
+// doc comment's "Reliability" section for why whole-attempt retry (rather
+// than resuming a failed attempt's PAKE state) is the right grain here, and
+// what motivated adding it.
+const (
+	maxAttempts = 3
+	baseBackoff = 500 * time.Millisecond
+)
+
+// progressPollInterval is how often Transfer's receive-side progress
+// poller re-stats recvDir to estimate bytes landed so far — see
+// pollReceiveProgress and the package doc comment's "Reliability" section
+// for why this polls the filesystem rather than parsing croc's own stdout
+// progress bar.
+const progressPollInterval = 200 * time.Millisecond
+
 // Transport is the croc WAN/NAT-traversal transport. See the package doc
 // comment for its Phase 1 scope.
 type Transport struct{}
@@ -191,19 +263,67 @@ func (t *Transport) Fit(p transport.Profile) int {
 func init() { transport.Register(New()) }
 
 // Transfer moves task.SrcObj from task.Src to task.Dst under task.DstKey
-// through a croc relay, per the package doc comment's Phase 1 design: a
-// relay (ephemeral by default, or MOVEXA_CROC_RELAY if set), a one-shot
-// codephrase and relay password this call generates, and a `croc send` /
-// `croc` (receive) subprocess pair that both rendezvous there — one fed by
-// task.Src's reader, the other landing in a temp file this call then
-// copies (hashing as it goes) into task.Dst. task.Resume is intentionally
-// never consulted — see the package doc comment's "Resume" section.
+// through a croc relay, per the package doc comment's Phase 1 design. The
+// binary lookup happens once, outside the retry loop, since a missing
+// binary is deterministic — retrying it would only add latency before an
+// identical failure. Everything else (a fresh relay, fresh codephrase, and
+// the send/receive subprocess pair) is attempted up to maxAttempts times
+// via retry/transferOnce — see the package doc comment's "Reliability"
+// section for why. task.Resume is intentionally never consulted — see the
+// package doc comment's "Resume" section.
 func (t *Transport) Transfer(ctx context.Context, task transport.Task, ck transport.CheckpointSink, prog chan<- transport.Progress) (transport.Result, error) {
 	crocPath, err := exec.LookPath(binaryName)
 	if err != nil {
 		return transport.Result{}, fmt.Errorf("croc: %q binary not found in PATH (this transport shells out to it rather than linking github.com/schollz/croc/v10 — see the package doc comment): %w", binaryName, err)
 	}
 
+	return retry(ctx, task.DstKey, prog, func(ctx context.Context) (transport.Result, error) {
+		return transferOnce(ctx, crocPath, task, ck, prog)
+	})
+}
+
+// retry runs attempt up to maxAttempts times with exponential backoff
+// between tries, returning the first success or the last error wrapped
+// once attempts are exhausted. It reports Progress{Retries: n} before each
+// retry (n starts at 1 for the first retry, i.e. the second overall
+// attempt) so a caller watching prog can tell "slow" from "retrying." A
+// context cancellation/deadline during the backoff wait — or an attempt
+// itself returning ctx.Err() — stops retrying immediately rather than
+// burning remaining attempts on a transfer that's already being torn down.
+func retry(ctx context.Context, key string, prog chan<- transport.Progress, attempt func(context.Context) (transport.Result, error)) (transport.Result, error) {
+	var lastErr error
+	for n := 0; n < maxAttempts; n++ {
+		if n > 0 {
+			reportRetry(prog, key, n)
+			backoff := baseBackoff * time.Duration(uint(1)<<(n-1))
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return transport.Result{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		res, err := attempt(ctx)
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return transport.Result{}, err
+		}
+	}
+	return transport.Result{}, fmt.Errorf("croc: giving up after %d attempts: %w", maxAttempts, lastErr)
+}
+
+// transferOnce is exactly one attempt at moving task.SrcObj through a
+// fresh, ephemeral (or MOVEXA_CROC_RELAY-pointed) relay: a one-shot
+// codephrase and relay password generated fresh for THIS attempt, a `croc
+// send` / `croc` (receive) subprocess pair that rendezvous there — one fed
+// by task.Src's reader, the other landing in recvDir — and, once both
+// finish, a copy (hashing as it goes) into task.Dst. Called directly by
+// Transfer's retry loop; every failure return is a candidate for retry.
+func transferOnce(ctx context.Context, crocPath string, task transport.Task, ck transport.CheckpointSink, prog chan<- transport.Progress) (transport.Result, error) {
 	writer, err := task.Dst.NewWriter(ctx, task.DstKey, 0, task.SrcObj.Size, task.SrcObj)
 	if err != nil {
 		return transport.Result{}, fmt.Errorf("croc: open destination writer for %s: %w", task.DstKey, err)
@@ -257,10 +377,21 @@ func (t *Transport) Transfer(ctx context.Context, task transport.Task, ck transp
 		}
 	}()
 
+	// pollDone stops the progress poller once send+receive both finish;
+	// it does not itself feed errs (a poll failure is never a transfer
+	// failure) so it deliberately isn't part of wg. See pollReceiveProgress
+	// and the package doc comment's "Reliability" section.
+	pollDone := make(chan struct{})
+	go pollReceiveProgress(pairCtx, pollDone, recvDir, task.DstKey, task.SrcObj.Size, prog)
+
 	wg.Wait()
+	close(pollDone)
 	close(errs)
 	for firstErr := range errs {
 		_ = writer.Abort(ctx)
+		if diedEarly, relayErr := stopRelay(); diedEarly {
+			return transport.Result{}, fmt.Errorf("croc: relay subprocess exited unexpectedly (%v) before send/receive finished — likely the underlying cause of: %w", relayErr, firstErr)
+		}
 		return transport.Result{}, fmt.Errorf("croc: %w", firstErr)
 	}
 
@@ -385,14 +516,28 @@ func copyReceivedIntoDest(recvDir string, writer connector.Writer) (digest []byt
 
 // ensureRelay returns a relay address and password Transfer's send/receive
 // subprocesses should rendezvous at, plus a stop func to release whatever
-// ensureRelay allocated. When MOVEXA_CROC_RELAY is set, it's used directly
-// (stop is a no-op: Transfer doesn't own that relay's lifecycle). Otherwise
-// ensureRelay starts its own private `croc relay` subprocess on two
-// dynamically chosen free loopback ports and waits for it to start
+// ensureRelay allocated and report how the relay subprocess actually
+// exited. When MOVEXA_CROC_RELAY is set, it's used directly (stop is a
+// no-op returning nil: Transfer doesn't own that relay's lifecycle).
+// Otherwise ensureRelay starts its own private `croc relay` subprocess on
+// two dynamically chosen free loopback ports and waits for it to start
 // accepting connections before returning.
-func ensureRelay(ctx context.Context, crocPath string) (addr, pass string, stop func(), err error) {
+//
+// stop is safe to call more than once (guarded by a sync.Once): the caller
+// always defers it as an unconditional cleanup covering every return path,
+// and may ALSO call it explicitly once earlier, on the failure path, to
+// learn whether the relay subprocess itself had ALREADY exited — on its
+// own, for whatever reason — before anything asked it to. stop's first
+// (bool) result is true only in that case, with its error the relay's
+// genuine exit reason; when the relay was still healthy and stop is what
+// ends it (the ordinary teardown path, including a "check" call that finds
+// nothing wrong yet), the first result is false and the error nil,
+// regardless of the *exec.ExitError a deliberate kill always produces —
+// that's expected, not a failure. See the package doc comment's
+// "Reliability" section and transferOnce's use of this distinction.
+func ensureRelay(ctx context.Context, crocPath string) (addr, pass string, stop func() (bool, error), err error) {
 	if envAddr := os.Getenv(envRelayAddr); envAddr != "" {
-		return envAddr, os.Getenv(envRelayPass), func() {}, nil
+		return envAddr, os.Getenv(envRelayPass), func() (bool, error) { return false, nil }, nil
 	}
 
 	p0, p1, err := findFreePortPair()
@@ -419,16 +564,39 @@ func ensureRelay(ctx context.Context, crocPath string) (addr, pass string, stop 
 		return "", "", nil, fmt.Errorf("start relay subprocess: %w", err)
 	}
 
+	// died receives cmd.Wait()'s result exactly once, from the goroutine
+	// below — the ONLY place that ever calls cmd.Wait(). stop's sync.Once
+	// makes it safe for both an explicit early call and a deferred later
+	// call to reach for that single result without a second, blocking
+	// Wait() call or a double-receive on died.
+	died := make(chan error, 1)
+	go func() { died <- cmd.Wait() }()
+
 	addr = fmt.Sprintf("127.0.0.1:%d", p0)
 	if err := waitForRelayReady(addr, relayReadyTimeout); err != nil {
 		cancel()
-		_ = cmd.Wait()
+		<-died
 		return "", "", nil, fmt.Errorf("relay did not become ready on %s within %s: %w (output: %s)", addr, relayReadyTimeout, err, out.String())
 	}
 
-	stop = func() {
-		cancel()
-		_ = cmd.Wait() // killed via context cancellation — an error here is expected and not worth surfacing.
+	var stopOnce sync.Once
+	var diedEarly bool
+	var diedErr error
+	stop = func() (bool, error) {
+		stopOnce.Do(func() {
+			select {
+			case diedErr = <-died:
+				// It had already exited on its own, unprompted, before
+				// anything called stop — a genuine, suspicious exit.
+				diedEarly = true
+			default:
+				// Still running: we're the ones ending it. Expected —
+				// discard the resulting *exec.ExitError from being killed.
+				cancel()
+				<-died
+			}
+		})
+		return diedEarly, diedErr
 	}
 	return addr, relayPass, stop, nil
 }
@@ -546,4 +714,83 @@ func reportProgress(prog chan<- transport.Progress, key string, done, total int6
 	case prog <- transport.Progress{Key: key, BytesDone: done, BytesTotal: total}:
 	default:
 	}
+}
+
+// reportRetry is reportProgress's counterpart for retry's Progress.Retries
+// signal — sent once at the start of each retry (n is the retry number,
+// starting at 1) so a caller watching prog can distinguish "slow" from
+// "retrying." Same best-effort, non-blocking convention as reportProgress.
+func reportRetry(prog chan<- transport.Progress, key string, n int) {
+	if prog == nil {
+		return
+	}
+	select {
+	case prog <- transport.Progress{Key: key, Retries: n}:
+	default:
+	}
+}
+
+// pollReceiveProgress periodically sums the size of every file in recvDir
+// and reports that as BytesDone until either done is closed (send+receive
+// both finished, the normal stop signal) or ctx is done (the overall
+// transfer is being torn down). SpeedBps is derived from the byte delta
+// between consecutive polls. See the package doc comment's "Reliability"
+// section for why this polls the filesystem rather than parsing croc's own
+// stdout progress bar. Runs as its own goroutine, deliberately outside
+// transferOnce's WaitGroup — a poll failure or a slightly-late final tick
+// is never a transfer failure, so nothing needs to wait for it.
+func pollReceiveProgress(ctx context.Context, done <-chan struct{}, recvDir, key string, total int64, prog chan<- transport.Progress) {
+	if prog == nil {
+		return
+	}
+	ticker := time.NewTicker(progressPollInterval)
+	defer ticker.Stop()
+
+	var lastBytes int64
+	var lastAt time.Time
+	for {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			n, err := dirTotalSize(recvDir)
+			if err != nil {
+				continue // best-effort; a transient stat error just skips this tick.
+			}
+			var speed float64
+			if !lastAt.IsZero() {
+				if dt := now.Sub(lastAt).Seconds(); dt > 0 {
+					speed = float64(n-lastBytes) / dt
+				}
+			}
+			lastBytes, lastAt = n, now
+			select {
+			case prog <- transport.Progress{Key: key, BytesDone: n, BytesTotal: total, SpeedBps: speed}:
+			default:
+			}
+		}
+	}
+}
+
+// dirTotalSize sums the size of every regular file directly inside dir.
+// Used by pollReceiveProgress against recvDir, which holds at most the one
+// file runReceive is currently writing — summing rather than assuming a
+// single known name means it doesn't matter whether croc writes under a
+// temporary or final filename while the transfer is in flight.
+func dirTotalSize(dir string) (int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue // removed/renamed between ReadDir and Info; next tick retries.
+		}
+		total += info.Size()
+	}
+	return total, nil
 }

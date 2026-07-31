@@ -1,0 +1,11 @@
+# Dev-only WebDAV server config for docker-compose.yml's `webdav` service —
+# backs connectors/webdav's tests and any local:///webdav:// e2e run.
+# Credentials here are throwaway dev-container defaults, never real secrets.
+address: 0.0.0.0
+port: 6065
+scope: /data
+permissions: "CRUD"
+users:
+  - username: backup
+    password: pw
+    permissions: "CRUD"

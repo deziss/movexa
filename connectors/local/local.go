@@ -382,6 +382,13 @@ func (s *Session) Checksum(_ context.Context, key string, algo connector.HashAlg
 	return nil, fmt.Errorf("%w: local has no cheap native checksum (algo %s) — use content verification instead", connector.ErrNotSupported, algo)
 }
 
+// RsyncSpec implements connector.RsyncTarget: a local session's path is
+// always real and local to this process, so this never needs an ssh remote
+// shell.
+func (s *Session) RsyncSpec(_ context.Context, key string) (connector.RsyncSpec, error) {
+	return connector.RsyncSpec{Local: true, Path: s.fullPath(key)}, nil
+}
+
 // ReadMeta/WriteMeta cover POSIX permissions and ownership. Extended
 // attributes and ACLs (Verify level L3) are not implemented in Phase 1 — see
 // docs/DEFERRED.md.

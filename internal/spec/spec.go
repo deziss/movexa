@@ -1,13 +1,14 @@
 // Package spec decodes a Movexa job spec file into pkg/movexatypes.JobSpec.
-// YAML is the only encoding in Phase 1; an HCL adapter into this same struct
-// is planned for Phase 2 (see docs/DEFERRED.md) — everything downstream of
-// Load already only depends on movexatypes.JobSpec, so adding that adapter
-// later touches nothing else.
+// YAML/JSON (Decode, via sigs.k8s.io/yaml — JSON is valid YAML) and HCL
+// (DecodeHCL, see hcl.go) are both supported, converging on the same
+// JobSpec shape and the same applyDefaults/validate logic below, so a spec
+// means the same thing regardless of which encoding wrote it.
 package spec
 
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,11 +19,15 @@ import (
 )
 
 // Load reads and decodes a job spec file, applying defaults and validating
-// required fields.
+// required fields. A ".hcl" extension (case-insensitive) dispatches to the
+// HCL adapter (see hcl.go); anything else is decoded as YAML/JSON.
 func Load(path string) (movexatypes.JobSpec, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return movexatypes.JobSpec{}, fmt.Errorf("spec: read %s: %w", path, err)
+	}
+	if strings.EqualFold(filepath.Ext(path), ".hcl") {
+		return decodeHCL(raw, path)
 	}
 	return Decode(raw)
 }

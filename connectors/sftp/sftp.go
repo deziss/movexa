@@ -131,12 +131,12 @@ func (c *Connector) Open(ctx context.Context, ep connector.Endpoint) (connector.
 		return nil, err
 	}
 
-	hostKeyCallback, err := buildHostKeyCallback(cfg)
+	hostKeyCallback, knownHosts, insecure, err := buildHostKeyCallback(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("sftp: host key verification setup: %w", err)
 	}
 
-	auth, err := resolveAuth(ep)
+	auth, keyPEM, err := resolveAuth(ep)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,42 @@ func (c *Connector) Open(ctx context.Context, ep connector.Endpoint) (connector.
 	if root == "" {
 		root = "."
 	}
-	return &Session{client: sc, sshClient: client, root: path.Clean(root)}, nil
+	sess := &Session{client: sc, sshClient: client, root: path.Clean(root)}
+
+	// connector.RsyncTarget only applies with genuine key-based auth and
+	// real (non-insecure) host-key verification info — see RsyncSpec's doc
+	// comment. Failing to stage the accelerator is never fatal to opening
+	// the session itself; it just means this Session won't implement
+	// RsyncSpec successfully, and transports/rsync falls back accordingly.
+	if keyPEM != nil && !insecure && knownHosts != "" {
+		if keyFile, ferr := writeTempKeyFile(keyPEM); ferr == nil {
+			sess.rsyncUser, sess.rsyncHost, sess.rsyncPort = cfg.user, cfg.host, cfg.port
+			sess.rsyncKeyFile = keyFile
+			sess.rsyncKnownHosts = knownHosts
+		}
+	}
+	return sess, nil
+}
+
+// writeTempKeyFile stages keyPEM as a private (0600) temp file so the
+// external `ssh`/`rsync` binaries can be pointed at it via `-i` — the
+// in-process ssh.Signer resolveAuth already built can't be shared with a
+// subprocess. The caller (Session.Close) removes it.
+func writeTempKeyFile(keyPEM []byte) (string, error) {
+	f, err := os.CreateTemp("", "movexa-sftp-rsync-key-*")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := f.Chmod(0o600); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	if _, err := f.Write(keyPEM); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // sftpConfig is everything Open needs after resolving Host/Params/env.
@@ -203,18 +238,22 @@ func resolveConfig(ep connector.Endpoint) (sftpConfig, error) {
 	return cfg, nil
 }
 
-func resolveAuth(ep connector.Endpoint) (ssh.AuthMethod, error) {
+// resolveAuth also returns the raw private key PEM bytes when key-based auth
+// was resolved (nil for password auth) — connector.RsyncTarget needs a real
+// key FILE to hand `ssh -i` via the external rsync subprocess, since that
+// subprocess can't share this process's in-memory ssh.Signer.
+func resolveAuth(ep connector.Endpoint) (ssh.AuthMethod, []byte, error) {
 	if key := firstNonEmpty(ep.Params["private_key"], secretIfConfigured(ep, "key", envPrivateKey)); key != "" {
 		signer, err := ssh.ParsePrivateKey([]byte(key))
 		if err != nil {
-			return nil, fmt.Errorf("sftp: parse private key: %w", err)
+			return nil, nil, fmt.Errorf("sftp: parse private key: %w", err)
 		}
-		return ssh.PublicKeys(signer), nil
+		return ssh.PublicKeys(signer), []byte(key), nil
 	}
 	if pw := firstNonEmpty(ep.Params["password"], secretIfConfigured(ep, "password", envPassword)); pw != "" {
-		return ssh.Password(pw), nil
+		return ssh.Password(pw), nil, nil
 	}
-	return nil, fmt.Errorf("sftp: no auth method resolved: set params[password]/params[private_key] (test/dev), ep.Secret (with params[auth]=%q for a key), or $%s/$%s", "key", envPassword, envPrivateKey)
+	return nil, nil, fmt.Errorf("sftp: no auth method resolved: set params[password]/params[private_key] (test/dev), ep.Secret (with params[auth]=%q for a key), or $%s/$%s", "key", envPassword, envPrivateKey)
 }
 
 // secretIfConfigured resolves ep.Secret only when Params["auth"] matches
@@ -249,34 +288,40 @@ func resolveSecretRef(ref connector.SecretRef) (string, error) {
 	return v, nil
 }
 
-func buildHostKeyCallback(cfg sftpConfig) (ssh.HostKeyCallback, error) {
-	insecure := firstNonEmpty(os.Getenv(envInsecureHostKey)) == "true"
+// buildHostKeyCallback also returns the known_hosts path actually used (or
+// "" when insecure) — connector.RsyncTarget needs it verbatim to pass
+// `-o UserKnownHostsFile=` to the real `ssh`/`rsync` binaries, so the CLI
+// subprocess enforces the exact same host-key policy this in-process client
+// just resolved, rather than silently falling back to ssh's own default
+// (which might trust a different or nonexistent known_hosts file).
+func buildHostKeyCallback(cfg sftpConfig) (callback ssh.HostKeyCallback, knownHostsPath string, insecure bool, err error) {
+	insecure = firstNonEmpty(os.Getenv(envInsecureHostKey)) == "true"
 	if insecure {
-		return ssh.InsecureIgnoreHostKey(), nil
+		return ssh.InsecureIgnoreHostKey(), "", true, nil
 	}
 
 	known := firstNonEmpty(os.Getenv(envKnownHosts))
 	if known == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("resolve default known_hosts location: %w", err)
+		home, herr := os.UserHomeDir()
+		if herr != nil {
+			return nil, "", false, fmt.Errorf("resolve default known_hosts location: %w", herr)
 		}
 		known = path.Join(home, ".ssh", "known_hosts")
 	}
 	if err := os.MkdirAll(path.Dir(known), 0o700); err != nil {
-		return nil, fmt.Errorf("create known_hosts directory: %w", err)
+		return nil, "", false, fmt.Errorf("create known_hosts directory: %w", err)
 	}
 	if _, err := os.OpenFile(known, os.O_CREATE|os.O_APPEND, 0o600); err != nil {
-		return nil, fmt.Errorf("ensure known_hosts file %s exists: %w", known, err)
+		return nil, "", false, fmt.Errorf("ensure known_hosts file %s exists: %w", known, err)
 	}
 
 	base, err := knownhosts.New(known)
 	if err != nil {
-		return nil, fmt.Errorf("load known_hosts %s: %w", known, err)
+		return nil, "", false, fmt.Errorf("load known_hosts %s: %w", known, err)
 	}
 
 	tofu := firstNonEmpty(os.Getenv(envKnownHostsTOFU)) == "true"
-	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+	callback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := base(hostname, remote, key)
 		if err == nil {
 			return nil
@@ -303,7 +348,8 @@ func buildHostKeyCallback(cfg sftpConfig) (ssh.HostKeyCallback, error) {
 			return fmt.Errorf("sftp: TOFU: record host key for %s: %w", hostname, werr)
 		}
 		return nil
-	}, nil
+	}
+	return callback, known, false, nil
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -320,15 +366,50 @@ type Session struct {
 	client    *sftp.Client
 	sshClient *ssh.Client
 	root      string
+
+	// rsync* fields back RsyncSpec (connector.RsyncTarget) — populated only
+	// when Open resolved genuine key-based auth and real host-key
+	// verification info (see Open's doc comment). rsyncKeyFile is a private
+	// temp file this Session owns and removes in Close.
+	rsyncUser, rsyncHost, rsyncPort string
+	rsyncKeyFile, rsyncKnownHosts   string
 }
 
 func (s *Session) Close() error {
+	if s.rsyncKeyFile != "" {
+		os.Remove(s.rsyncKeyFile)
+	}
 	cerr := s.client.Close()
 	serr := s.sshClient.Close()
 	if cerr != nil {
 		return cerr
 	}
 	return serr
+}
+
+// RsyncSpec implements connector.RsyncTarget — see its doc comment and
+// Open's rsync* field population for the exact conditions this requires.
+func (s *Session) RsyncSpec(_ context.Context, key string) (connector.RsyncSpec, error) {
+	if s.rsyncKeyFile == "" {
+		return connector.RsyncSpec{}, fmt.Errorf("%w: this sftp session was not opened with key-based auth and verified host-key info — rsync needs a real, non-interactive ssh auth path (see connector.RsyncTarget's doc comment)", connector.ErrNotSupported)
+	}
+	port, err := strconv.Atoi(s.rsyncPort)
+	if err != nil {
+		return connector.RsyncSpec{}, fmt.Errorf("sftp: parse port %q: %w", s.rsyncPort, err)
+	}
+	return connector.RsyncSpec{
+		Local: false,
+		Path:  s.fullPath(key),
+		User:  s.rsyncUser,
+		Host:  s.rsyncHost,
+		Port:  port,
+		SSHArgs: []string{
+			"-i", s.rsyncKeyFile,
+			"-o", "UserKnownHostsFile=" + s.rsyncKnownHosts,
+			"-o", "StrictHostKeyChecking=yes",
+			"-p", s.rsyncPort,
+		},
+	}, nil
 }
 
 func (s *Session) fullPath(key string) string {

@@ -47,6 +47,42 @@ services:
       PASSWORD_ACCESS: "true"
     ports: ["2222:2222"]
 
+  smb:
+    image: dperson/samba:latest
+    command: ["-p", "-u", "backup;pw", "-s", "share;/share;yes;no;no;backup"]
+    ports: ["445:445"]
+
+  webdav:
+    image: hacdias/webdav:latest
+    command: ["-c", "/config.yaml"]
+    volumes:
+      - ./deploy/dev/webdav-config.yaml:/config.yaml:ro
+    ports: ["6065:6065"]
+
+  ftp:
+    image: fauria/vsftpd:latest
+    environment:
+      FTP_USER: backup
+      FTP_PASS: pw
+      PASV_ADDRESS: 127.0.0.1
+      PASV_MIN_PORT: "21100"
+      PASV_MAX_PORT: "21110"
+    ports: ["21:21", "21100-21110:21100-21110"]
+
+  # Best-effort: NFS-in-Docker needs the host kernel's nfsd module and
+  # usually --privileged, and this specific image defaults to NFSv4-only
+  # unless the server's own config enables v3 — see connectors/nfs's
+  # package doc comment's "Testing status" section for the real environment
+  # issues hit getting a v3-speaking server running. Not guaranteed to work
+  # in every CI/host environment the way the other dev services here do.
+  nfs:
+    image: itsthenetwork/nfs-server-alpine:latest
+    privileged: true
+    environment:
+      SHARED_DIRECTORY: /nfsshare
+      NFS_VERSION: "3"
+    ports: ["2049:2049", "111:111", "111:111/udp"]
+
   croc-relay:
     image: schollz/croc:latest
     command: ["croc", "relay", "--ports", "9009-9013"]

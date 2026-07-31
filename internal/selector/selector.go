@@ -68,9 +68,20 @@ func Select(p transport.Profile) (transport.Transport, transport.Decision) {
 	if p.Net.Class == transport.NetWAN && p.Net.NATBoth {
 		add("croc", 75, "WAN transfer with both endpoints behind NAT — PAKE end-to-end relay")
 	}
-	if p.Src.PreservePerms && p.Dst.PreservePerms && p.Net.Class == transport.NetLAN {
-		add("rsync", 60, "both endpoints are POSIX filesystems on a LAN — delta transfer + permission preservation")
-	}
+	// "rsync" is deliberately NEVER auto-added here, even though it's
+	// registered (transports/rsync) and PreservePerms+NetLAN is exactly the
+	// condition under which it would help. Whether a given sftp endpoint can
+	// actually use it depends on a per-SESSION runtime fact this scorer has
+	// no way to see: real rsync-over-ssh needs key-based auth (see
+	// connector.RsyncTarget's doc comment — there's no clean non-interactive
+	// path for password auth), which isn't known until the endpoint is
+	// actually opened, long after Plan has already locked in a transport
+	// choice from nothing but Caps. Auto-picking "rsync" here would silently
+	// hard-fail every perfectly-fine password-authenticated sftp job the
+	// moment Transfer discovers the mismatch, with no fallback to "stream" —
+	// Select commits to exactly one transport per run. rsync is reachable
+	// today only via an explicit `transport: rsync` job-spec pin, which is
+	// the operator asserting they know their endpoint qualifies.
 	add("stream", 10, "generic ranged reader/writer pump — always correct, the floor transport")
 
 	if len(cands) == 0 {

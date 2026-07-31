@@ -65,7 +65,6 @@ func TestSelectDoesNotPickServerCopyWhenOnlyOneSideSupportsIt(t *testing.T) {
 
 func TestSelectIsDeterministicAcrossRepeatedCalls(t *testing.T) {
 	registerOnce("stream")
-	registerOnce("rsync")
 
 	p := transport.Profile{
 		Src: connector.Caps{PreservePerms: true},
@@ -79,8 +78,30 @@ func TestSelectIsDeterministicAcrossRepeatedCalls(t *testing.T) {
 			t.Fatalf("Select(%+v) is not deterministic: got %+v then %+v", p, first, again)
 		}
 	}
-	if first.Transport != "rsync" {
-		t.Fatalf("Decision.Transport = %q, want rsync for POSIX-both-ends-on-LAN", first.Transport)
+	if first.Transport != "stream" {
+		t.Fatalf("Decision.Transport = %q, want stream", first.Transport)
+	}
+}
+
+// TestSelectNeverAutoPicksRsyncEvenWhenRegistered locks in the safety fix:
+// rsync's real viability depends on a per-session runtime fact (key-based
+// ssh auth — see connector.RsyncTarget's doc comment) that the static
+// Profile/Caps model this scorer runs on can't see, so auto-selecting it for
+// every POSIX-both-ends-on-LAN profile would silently hard-fail any
+// password-authenticated sftp job. rsync is reachable only via an explicit
+// `transport: rsync` job-spec pin (see internal/engine/plan.go's
+// pickTransport, which bypasses this scorer entirely for a pinned name).
+func TestSelectNeverAutoPicksRsyncEvenWhenRegistered(t *testing.T) {
+	registerOnce("stream")
+	registerOnce("rsync")
+
+	_, dec := selector.Select(transport.Profile{
+		Src: connector.Caps{PreservePerms: true},
+		Dst: connector.Caps{PreservePerms: true},
+		Net: transport.NetworkProfile{Class: transport.NetLAN},
+	})
+	if dec.Transport == "rsync" {
+		t.Fatal("Select auto-picked rsync for a POSIX-both-ends-on-LAN profile — this must only ever happen via an explicit job-spec pin")
 	}
 }
 

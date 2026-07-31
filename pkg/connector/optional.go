@@ -97,6 +97,43 @@ type PartialReader interface {
 	NewPartialReader(ctx context.Context, key string, off, length int64) (io.ReadCloser, error)
 }
 
+// RsyncSpec is what a connector session reports about one key so
+// transports/rsync can construct a real `rsync` CLI invocation for it — the
+// one place Movexa's transport layer is allowed to reach past the Session
+// abstraction into real filesystem paths / SSH connection details, because
+// the whole point of this transport is handing bytes to the actual `rsync`
+// binary, which has no notion of connector.Session at all.
+type RsyncSpec struct {
+	// Local is true when Path is a real, absolute path on THIS process's own
+	// filesystem (e.g. connectors/local) — rsync needs no `-e ssh` remote
+	// shell for this side.
+	Local bool
+	// Path is the absolute local path (Local=true), or the remote path
+	// component of a `user@host:path` rsync target (Local=false).
+	Path string
+	// User/Host/Port identify the remote side when Local is false.
+	User string
+	Host string
+	Port int
+	// SSHArgs are the extra arguments this side's `ssh` remote-shell needs
+	// (identity file, known_hosts file, port) — passed via `rsync -e "ssh
+	// ...SSHArgs"`. Empty when Local is true.
+	SSHArgs []string
+}
+
+// RsyncTarget is implemented by a connector session that can be reached by
+// the real `rsync` binary — either a real local path, or an ssh-reachable
+// remote path backed by genuine key-based auth (rsync-over-ssh has no clean
+// non-interactive path for password auth without adding a new dependency
+// like sshpass, so a connector configured with password auth simply doesn't
+// implement this for a given session). transports/rsync's Fit returns 0
+// whenever the type assertion fails on either side of a task; the stream
+// transport covers that case instead — this is purely an accelerator, never
+// the only way to move bytes.
+type RsyncTarget interface {
+	RsyncSpec(ctx context.Context, key string) (RsyncSpec, error)
+}
+
 // SnapshotID identifies a point-in-time snapshot a Snapshotter created.
 type SnapshotID string
 
