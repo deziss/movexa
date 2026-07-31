@@ -85,16 +85,17 @@ services:
 
   croc-relay:
     image: schollz/croc:latest
-    command: ["croc", "relay", "--ports", "9009-9013"]
+    command: ["relay", "--ports", "9009,9010,9011,9012,9013"]
     environment:
       CROC_PASS: dev-relay-pass
+      HOME: /tmp                # image runs non-root with HOME=/ (unwritable); croc always mkdir's $HOME/.config
     ports: ["9009-9013:9009-9013"]
 
   movexad:
     build:
       context: .
       dockerfile: deploy/Dockerfile
-    command: ["movexa", "serve", "--addr", ":8080", "--workers", "4"]
+    command: ["--addr", ":8080", "--workers", "4"]
     depends_on:
       postgres: { condition: service_healthy }
       minio: { condition: service_healthy }
@@ -108,6 +109,33 @@ services:
       MOVEXA_S3_PATH_STYLE: "true"
       MOVEXA_API_TOKEN: "dev-token"
     ports: ["8080:8080"]
+
+  # Next.js dashboard (web/). Runs `next dev` in a plain node image against
+  # the host-populated ./web/node_modules — no dedicated Dockerfile, this is
+  # a dev convenience, not a production build. NEXT_PUBLIC_* vars are
+  # inlined into the client bundle, so they must point at an address the
+  # HOST browser can reach (movexad's published host port), not the
+  # container-internal service name.
+  #
+  # movexad has no CORS middleware, so the browser can't call it cross-origin
+  # from :3000 directly. NEXT_PUBLIC_MOVEXA_API_URL is relative (same-origin);
+  # MOVEXA_API_PROXY_ORIGIN (server-side only, next.config.ts) rewrites those
+  # requests to movexad's container-internal address before they leave Next's
+  # own server, so the browser never makes a cross-origin request at all.
+  web:
+    image: node:24
+    working_dir: /app
+    volumes:
+      - ./web:/app
+    environment:
+      NEXT_PUBLIC_MOVEXA_API_URL: "/api/v1"
+      NEXT_PUBLIC_MOVEXA_API_TOKEN: "dev-token"
+      MOVEXA_API_PROXY_ORIGIN: "http://movexad:8080"
+      CI: "true"
+    command: sh -c "corepack enable && pnpm install --ignore-scripts && pnpm dev"
+    ports: ["3000:3000"]
+    depends_on:
+      - movexad
 
 volumes:
   movexa_pg_data:

@@ -22,4 +22,4 @@ COPY --from=build /out/movexa  /usr/local/bin/movexa
 COPY --from=build /out/movexad /usr/local/bin/movexad
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/movexad"]
-CMD ["serve", "--addr", ":8080"]
+CMD ["--addr", ":8080"]
