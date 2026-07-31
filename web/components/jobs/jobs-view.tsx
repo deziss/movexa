@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { listJobs, type Job } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
-import { NewJobDialog } from "@/components/jobs/new-job-dialog";
+import { NewJobSheet } from "@/components/jobs/new-job-sheet";
 import { JobRowActions } from "@/components/jobs/job-row-actions";
 
 const columnHelper = createColumnHelper<Job>();
@@ -68,7 +68,7 @@ export function JobsView() {
             Migration job definitions. Plan previews the diff, Run starts a transfer.
           </p>
         </div>
-        <NewJobDialog />
+        <NewJobSheet />
       </div>
 
       <div className="rounded-md border">

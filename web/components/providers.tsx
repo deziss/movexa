@@ -4,6 +4,8 @@ import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { AdvancedModeProvider } from "@/lib/advanced-mode";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   // One QueryClient per browser session (lazy `useState` init so it
@@ -24,8 +26,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
-        {children}
-        <Toaster richColors closeButton />
+        <AdvancedModeProvider>
+          <TooltipProvider delay={200}>
+            {children}
+            <Toaster richColors closeButton />
+          </TooltipProvider>
+        </AdvancedModeProvider>
       </QueryClientProvider>
     </ThemeProvider>
   );

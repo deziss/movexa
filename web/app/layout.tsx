@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers";
-import { NavBar } from "@/components/nav";
+import { AppSidebar } from "@/components/app-sidebar";
+import { BreadcrumbBar } from "@/components/breadcrumb-bar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -39,12 +41,17 @@ export default function RootLayout({
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
       suppressHydrationWarning
     >
-      <body className="min-h-full flex flex-col bg-background text-foreground">
+      <body className="min-h-full bg-background text-foreground">
         <Providers>
-          <NavBar />
-          <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
-            {children}
-          </main>
+          <SidebarProvider>
+            <AppSidebar />
+            <SidebarInset>
+              <BreadcrumbBar />
+              <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+                {children}
+              </main>
+            </SidebarInset>
+          </SidebarProvider>
         </Providers>
       </body>
     </html>

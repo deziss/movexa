@@ -109,9 +109,14 @@ export interface VerifySpec {
 export interface JobOptions {
   concurrency?: number;
   part_size?: string;
+  /** "auto" | "none" | "gzip" | "zstd" — see pkg/movexatypes.Options.Compression. */
+  compression?: string;
   dedup?: boolean;
   retries?: number;
   bw_limit?: string;
+  /** Reserved: no Phase 1 transport wires this into the transfer path yet (docs/DEFERRED.md) — not exposed in the New Job form. */
+  encrypt?: boolean;
+  atomic?: boolean;
 }
 
 export interface JobFilters {
@@ -356,7 +361,7 @@ export function createDefaultJobSpec(): JobSpec {
     mode: "oneshot",
     transport: "auto",
     verify: { mode: "checksum", hash: "blake3", perms: false },
-    options: { concurrency: 4, part_size: "16MiB", dedup: false, retries: 5, bw_limit: "" },
+    options: { concurrency: 4, part_size: "16MiB", compression: "none", dedup: false, retries: 5, bw_limit: "", atomic: false },
     filters: { include: [], exclude: [], min_size: "", max_size: "" },
     schedule: "",
   };

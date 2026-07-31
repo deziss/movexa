@@ -11,6 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PipelineStepper } from "@/components/runs/pipeline-stepper";
+import { useAdvancedMode } from "@/lib/advanced-mode";
 import {
   cancelRun,
   getRun,
@@ -44,6 +47,7 @@ const itemColumnHelper = createColumnHelper<TransferItem>();
 
 export function RunView({ runId }: { runId: string }) {
   const queryClient = useQueryClient();
+  const { advanced } = useAdvancedMode();
   const [liveProgress, setLiveProgress] = useState<Record<string, RunProgressEvent>>({});
 
   const runQuery = useQuery({
@@ -189,10 +193,12 @@ export function RunView({ runId }: { runId: string }) {
     <div className="grid gap-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <Link href="/" className="text-sm text-muted-foreground hover:text-foreground">
-            ← Jobs
+          <Link href="/runs" className="text-sm text-muted-foreground hover:text-foreground">
+            ← Runs
           </Link>
-          <h1 className="font-mono text-xl font-semibold tracking-tight">{runId}</h1>
+          <h1 className="text-xl font-semibold tracking-tight">
+            {advanced ? <span className="font-mono">{runId}</span> : "Run detail"}
+          </h1>
         </div>
         <div className="flex gap-2">
           <Button
@@ -212,96 +218,113 @@ export function RunView({ runId }: { runId: string }) {
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-            {runQuery.isLoading ? (
-              <Skeleton className="h-5 w-24" />
-            ) : (
-              <Badge variant={statusVariant(run?.status ?? "")}>{run?.status ?? "unknown"}</Badge>
-            )}
-            <span className="text-sm font-normal text-muted-foreground">
-              job {run?.job_id ?? "—"} · transport {run?.transport ?? "—"}
-            </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4">
-          <div className="grid gap-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <span>
-                {formatBytes(liveBytesDone)} / {formatBytes(liveTotalBytes)}
-              </span>
-              <span className="text-muted-foreground">
-                {run?.items_done ?? 0} / {run?.items_total ?? 0} items
-                {liveSpeed > 0 && <> · {formatSpeed(liveSpeed)}</>}
-              </span>
-            </div>
-            <Progress value={percentOf(liveBytesDone, liveTotalBytes)} />
-          </div>
-
-          {run?.error && <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">{run.error}</p>}
-
-          <div className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
-            <div>
-              <div className="text-xs text-muted-foreground uppercase">Started</div>
-              <div>{formatDate(run?.started_at)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-muted-foreground uppercase">Finished</div>
-              <div>{formatDate(run?.finished_at)}</div>
-            </div>
-          </div>
+        <CardContent className="pt-2">
+          <PipelineStepper status={run?.status} />
         </CardContent>
       </Card>
 
-      <div className="grid gap-2">
-        <h2 className="text-sm font-medium text-muted-foreground">Items</h2>
-        <div className="rounded-md border">
-          <Table>
-            <TableHeader>
-              {itemsTable.getHeaderGroups().map((headerGroup) => (
-                <TableRow key={headerGroup.id}>
-                  {headerGroup.headers.map((header) => (
-                    <TableHead key={header.id}>
-                      {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
-                    </TableHead>
-                  ))}
-                </TableRow>
-              ))}
-            </TableHeader>
-            <TableBody>
-              {itemsQuery.isLoading ? (
-                Array.from({ length: 3 }).map((_, i) => (
-                  <TableRow key={i}>
-                    {itemColumns.map((_, j) => (
-                      <TableCell key={j}>
-                        <Skeleton className="h-4 w-full" />
-                      </TableCell>
-                    ))}
-                  </TableRow>
-                ))
-              ) : itemsTable.getRowModel().rows.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={itemColumns.length} className="text-center text-muted-foreground">
-                    No items yet.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                itemsTable.getRowModel().rows.map((row) => (
-                  <TableRow key={row.id}>
-                    {row.getVisibleCells().map((cell) => (
-                      <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
-                    ))}
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      </div>
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="items">Items</TabsTrigger>
+          <TabsTrigger value="verify" disabled={!terminal}>
+            Verification
+          </TabsTrigger>
+        </TabsList>
 
-      {terminal && (
-        <div className="grid gap-2">
-          <h2 className="text-sm font-medium text-muted-foreground">Verification</h2>
+        <TabsContent value="overview" className="grid gap-4 py-3">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+                {runQuery.isLoading ? (
+                  <Skeleton className="h-5 w-24" />
+                ) : (
+                  <Badge variant={statusVariant(run?.status ?? "")}>{run?.status ?? "unknown"}</Badge>
+                )}
+                <span className="text-sm font-normal text-muted-foreground">
+                  transport {run?.transport ?? "—"}
+                  {advanced && <> · job {run?.job_id ?? "—"}</>}
+                </span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4">
+              <div className="grid gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span>
+                    {formatBytes(liveBytesDone)} / {formatBytes(liveTotalBytes)}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {run?.items_done ?? 0} / {run?.items_total ?? 0} items
+                    {liveSpeed > 0 && <> · {formatSpeed(liveSpeed)}</>}
+                  </span>
+                </div>
+                <Progress value={percentOf(liveBytesDone, liveTotalBytes)} />
+              </div>
+
+              {run?.error && <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">{run.error}</p>}
+
+              <div className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase">Started</div>
+                  <div>{formatDate(run?.started_at)}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase">Finished</div>
+                  <div>{formatDate(run?.finished_at)}</div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="items" className="py-3">
+          <div className="rounded-md border">
+            <Table>
+              <TableHeader>
+                {itemsTable.getHeaderGroups().map((headerGroup) => (
+                  <TableRow key={headerGroup.id}>
+                    {headerGroup.headers.map((header) => (
+                      <TableHead key={header.id}>
+                        {header.isPlaceholder
+                          ? null
+                          : flexRender(header.column.columnDef.header, header.getContext())}
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableHeader>
+              <TableBody>
+                {itemsQuery.isLoading ? (
+                  Array.from({ length: 3 }).map((_, i) => (
+                    <TableRow key={i}>
+                      {itemColumns.map((_, j) => (
+                        <TableCell key={j}>
+                          <Skeleton className="h-4 w-full" />
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  ))
+                ) : itemsTable.getRowModel().rows.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={itemColumns.length} className="text-center text-muted-foreground">
+                      No items yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  itemsTable.getRowModel().rows.map((row) => (
+                    <TableRow key={row.id}>
+                      {row.getVisibleCells().map((cell) => (
+                        <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
+                      ))}
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="verify" className="py-3">
           <div className="rounded-md border">
             <Table>
               <TableHeader>
@@ -342,8 +365,8 @@ export function RunView({ runId }: { runId: string }) {
               </TableBody>
             </Table>
           </div>
-        </div>
-      )}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
