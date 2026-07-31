@@ -26,7 +26,22 @@ additional restrictions beyond what is stated here.
   golang-migrate (github.com/golang-migrate/migrate)   MIT
   sigs.k8s.io/yaml                                     Apache License 2.0
 
-  All of the above are permissive licenses (Apache-2.0 / MIT / BSD) and are
+  go-smb2 (github.com/hirochachacha/go-smb2)           BSD 2-Clause
+  gowebdav (github.com/studio-b12/gowebdav)            BSD 3-Clause
+  jlaffaye/ftp (github.com/jlaffaye/ftp)               ISC
+  go-nfs-client fork (github.com/willscott/go-nfs-client)  BSD 2-Clause
+  go-xdr (github.com/rasky/go-xdr)                     ISC
+  ber (github.com/geoffgarside/ber)                    BSD 3-Clause
+  HCL (github.com/hashicorp/hcl/v2)                    Mozilla Public License 2.0
+  go-cty (github.com/zclconf/go-cty)                   MIT
+  levenshtein (github.com/agext/levenshtein)           Apache License 2.0
+  go-textseg (github.com/apparentlymart/go-textseg)    Apache License 2.0
+  go-wordwrap (github.com/mitchellh/go-wordwrap)       MIT
+
+  All of the above are permissive licenses (Apache-2.0 / MIT / BSD / ISC),
+  or — in HCL's case — the Mozilla Public License 2.0, a weak/file-level
+  copyleft license the FSF and Mozilla both recognize as GPL/AGPL-compatible
+  for combined works (MPL 2.0 §3.3, "Distribution of a Larger Work"). All are
   compatible with distribution under the GNU AGPL-3.0-or-later: Movexa may
   incorporate them under AGPL terms without relicensing them individually.
 

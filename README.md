@@ -4,7 +4,7 @@
 
 Movexa is a universal migration orchestrator — a planning + transfer engine that sits *above* mature point tools (rclone, croc, rsync) instead of replacing them. Give it a source, a destination, and a policy; it discovers what needs to move, picks the right transport, transfers with resumable checkpoints, verifies with Merkle-tree checksums, and rolls back cleanly on failure. Think **Terraform for data migrations**: `movexa plan` is a dry-run diff, `movexa run` applies it.
 
-Local disks, remote hosts over SSH, and S3-compatible object stores are supported today (Phase 1). The architecture is built to grow into containers, VMs, and databases without a rewrite — see [ROADMAP.md](ROADMAP.md).
+Local disks, remote hosts over SSH, S3-compatible object stores, SMB/CIFS shares, WebDAV, FTP, and NFS exports are all supported today. The architecture is built to grow into cloud object stores, containers, VMs, and databases without a rewrite — see [ROADMAP.md](ROADMAP.md).
 
 ## Why
 
@@ -21,8 +21,8 @@ flowchart LR
         T -.crash.-> RS[Resume]
         RS --> T
     end
-    Src[(Source\nfile / sftp / s3)] --> D
-    T --> Dst[(Destination\nfile / sftp / s3)]
+    Src[(Source\nfile / sftp / s3\nsmb / webdav / ftp / nfs)] --> D
+    T --> Dst[(Destination\nfile / sftp / s3\nsmb / webdav / ftp / nfs)]
     Sel{{Transport\nselector}} -.chooses.-> T
     Store[(Postgres\nruns · items · chunks)] <-.state.-> Engine
 ```
@@ -42,7 +42,7 @@ docker compose --profile messaging up -d      # postgres, redis, minio, nats
 # in this repo:
 task stack-up                                  # builds + starts movexad, joined to local_stack_backend
 docker compose exec movexad movexa config init
-docker compose exec movexad movexa connectors  # → file, sftp, s3 with capability matrix
+docker compose exec movexad movexa connectors  # → file, sftp, s3, smb, webdav, ftp, nfs with capability matrix
 ```
 
 ### Option B — standalone (bundled Postgres + MinIO, no local_stack required)
@@ -70,6 +70,8 @@ movexa run  job.yaml --watch # do it
 movexa verify --last         # re-check content + metadata
 ```
 
+Job specs can also be written in HCL — `movexa plan job.hcl` / `movexa run job.hcl` dispatch automatically on a `.hcl` extension, decoding into the exact same job spec as YAML (see `internal/spec/hcl.go`). The REST API's `POST /jobs` still accepts YAML/JSON bodies only.
+
 ## CLI reference
 
 | Command | Purpose |
@@ -92,14 +94,19 @@ Full flag reference: `movexa <command> --help`.
 
 | Scheme | Status | Transports used |
 |---|---|---|
-| `file://` | ✅ Phase 1 | stream, same-fs reflink copy |
-| `sftp://` | ✅ Phase 1 | stream (rsync LAN accelerator deferred to Phase 2 — see docs/DEFERRED.md) |
-| `s3://` | ✅ Phase 1 | multipart, server-side copy |
-| SMB / NFS / WebDAV / FTP | 🔜 Phase 2 | — |
+| `file://` | ✅ | stream, same-fs reflink copy |
+| `sftp://` | ✅ | stream; `rsync` shells out to the real `rsync` binary as a LAN accelerator, reachable only via an explicit `transport: rsync` pin (never auto-selected — see `internal/selector`) |
+| `s3://` | ✅ | multipart, server-side copy |
+| `smb://` | ✅ | stream |
+| `webdav://` / `webdavs://` | ✅ | stream, server-side copy (native WebDAV `COPY`) |
+| `ftp://` / `ftps://` | ✅ | stream (one data connection at a time, per the FTP protocol — see `connectors/ftp`) |
+| `nfs://` | ✅ code-complete | stream — live end-to-end verification against a real NFSv3 server is an open gap, see docs/DEFERRED.md |
 | Azure Blob / GCS / Drive / Dropbox / OneDrive | 🔜 Phase 3 | — |
 | Docker volumes / K8s PVCs / OCI / registries | 🔜 Phase 4 | — |
 | VMware / Proxmox / Hyper-V / KVM / VirtualBox | 🔜 Phase 5 | — |
 | MySQL / Postgres / Mongo / Redis / Elasticsearch | 🔜 Phase 6 | — |
+
+`croc` (WAN/NAT-traversal transport, PAKE-secured relay) is also implemented with retry/backoff, relay-death detection, and disk-polled progress reporting — see `transports/croc`'s package doc comment for its current one-process-holds-both-ends scope.
 
 ## Repository layout
 

@@ -10,7 +10,7 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 - [x] Crash-safe resume (destination-authoritative reconciliation)
 - [x] Connectors: `file://`, `sftp://`, `s3://`
 - [x] Transports: stream, multipart, server-side copy, croc (WAN seam)
-- [ ] rsync (LAN accelerator) — deferred to Phase 2; `sftp://` is fully functional today via `stream`, just without the LAN delta-transfer speedup
+- [x] rsync (LAN accelerator) — landed in Phase 2 (see below); `sftp://` was, and remains, fully functional via `stream` without it
 - [x] CLI (cobra): plan/run/resume/verify/status/ls/cp/cancel/connectors/serve/worker/gc
 - [x] REST API (chi) + SSE live progress
 - [x] Web UI stub (jobs list, run detail, live progress)
@@ -18,10 +18,12 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 
 ## Phase 2 — Network
 
-- [ ] SMB, NFS, WebDAV, FTP connectors
-- [ ] croc promoted from WAN-seam to fully tuned primary WAN transport
-- [ ] rsync transport (LAN accelerator for `sftp://`, shelled out per AGENTS.md's licensing note) — implement, then tune delta-xfer and bandwidth-aware chunk sizing
-- [ ] HCL job-spec adapter (alongside YAML) into the existing `JobSpec` struct
+- [x] SMB, WebDAV, FTP connectors
+- [x] NFS connector — code complete, real (skip-if-unreachable) test suite; live end-to-end verification against a genuinely NFSv3-speaking server is an open gap (no viable v3 test host during this pass) — see docs/DEFERRED.md
+- [x] croc hardened: retry/backoff with exponential delay, relay-subprocess death detection, disk-polled progress reporting (SpeedBps/Retries now populated); still one-process-holds-both-ends only — see `transports/croc`'s package doc comment and docs/DEFERRED.md for the genuinely-cross-network shape that needs a CLI/job-spec change
+- [x] rsync transport (LAN accelerator for `sftp://`, shelled out per AGENTS.md's licensing note) — reachable only via an explicit `transport: rsync` pin, never auto-selected (the selector can't see per-session facts like SFTP key-vs-password auth that determine rsync's viability)
+- [x] HCL job-spec adapter (alongside YAML) into the existing `JobSpec` struct — `internal/spec.LoadHCL`/`DecodeHCL`, with `Load` dispatching by `.hcl` extension; REST API `POST /jobs` still YAML/JSON-only (see docs/DEFERRED.md)
+- [x] Dashboard UI overhaul: persistent sidebar shell, global + per-form advanced-mode toggle, drag-and-drop (source-folder drop, filter-list reorder, visual job composer, endpoint-browser drag-to-prefill), `/runs` index page, run pipeline stepper
 
 ## Phase 3 — Cloud
 
