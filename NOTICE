@@ -38,12 +38,34 @@ additional restrictions beyond what is stated here.
   go-textseg (github.com/apparentlymart/go-textseg)    Apache License 2.0
   go-wordwrap (github.com/mitchellh/go-wordwrap)       MIT
 
+  rclone (github.com/rclone/rclone)                    MIT
+  Azure SDK for Go (github.com/Azure/azure-sdk-for-go/sdk/*)  MIT
+  MSAL for Go (github.com/AzureAD/microsoft-authentication-library-for-go)  MIT
+  Dropbox SDK, unofficial (github.com/dropbox/dropbox-sdk-go-unofficial)  MIT
+  golang.org/x/oauth2                                  BSD 3-Clause
+  google.golang.org/api                                BSD 3-Clause
+  google.golang.org/{genproto,grpc,protobuf}           Apache License 2.0
+
   All of the above are permissive licenses (Apache-2.0 / MIT / BSD / ISC),
   or — in HCL's case — the Mozilla Public License 2.0, a weak/file-level
   copyleft license the FSF and Mozilla both recognize as GPL/AGPL-compatible
   for combined works (MPL 2.0 §3.3, "Distribution of a Larger Work"). All are
   compatible with distribution under the GNU AGPL-3.0-or-later: Movexa may
   incorporate them under AGPL terms without relicensing them individually.
+
+--------------------------------------------------------------------------------
+rclone (MIT) — linked as a library, per-backend only, never backend/all
+--------------------------------------------------------------------------------
+
+Unlike rsync/croc's arm's-length subprocess pattern below, connectors/
+azureblob, /gcs, /drive, /dropbox, /onedrive (see connectors/rclonefs)
+statically link specific rclone backend packages directly — rclone is
+MIT-licensed, so linking imposes no copyleft obligation either direction.
+Only the five backend packages those connectors actually import (plus their
+own transitive subpackages) are ever compiled in; rclone's github.com/rclone/
+rclone/backend/all (which blank-imports all ~80 backends, several pulling in
+aws-sdk-go v1) is never imported — see docs/adr/0003-transport-libs.md and
+the CI banned-dependency gate that enforces this on every build.
 
 --------------------------------------------------------------------------------
 rsync (GPL-3.0-or-later) — arm's-length invocation, not linked

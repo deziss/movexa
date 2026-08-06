@@ -4,7 +4,7 @@
 
 Movexa is a universal migration orchestrator — a planning + transfer engine that sits *above* mature point tools (rclone, croc, rsync) instead of replacing them. Give it a source, a destination, and a policy; it discovers what needs to move, picks the right transport, transfers with resumable checkpoints, verifies with Merkle-tree checksums, and rolls back cleanly on failure. Think **Terraform for data migrations**: `movexa plan` is a dry-run diff, `movexa run` applies it.
 
-Local disks, remote hosts over SSH, S3-compatible object stores, SMB/CIFS shares, WebDAV, FTP, and NFS exports are all supported today. The architecture is built to grow into cloud object stores, containers, VMs, and databases without a rewrite — see [ROADMAP.md](ROADMAP.md).
+Local disks, remote hosts over SSH, S3-compatible object stores, SMB/CIFS shares, WebDAV, FTP, NFS exports, and Azure Blob/GCS/Google Drive/Dropbox/OneDrive are all supported today. The architecture is built to grow into containers, VMs, and databases without a rewrite — see [ROADMAP.md](ROADMAP.md).
 
 ## Why
 
@@ -21,8 +21,8 @@ flowchart LR
         T -.crash.-> RS[Resume]
         RS --> T
     end
-    Src[(Source\nfile / sftp / s3\nsmb / webdav / ftp / nfs)] --> D
-    T --> Dst[(Destination\nfile / sftp / s3\nsmb / webdav / ftp / nfs)]
+    Src[(Source\nfile / sftp / s3 / smb\nwebdav / ftp / nfs / cloud)] --> D
+    T --> Dst[(Destination\nfile / sftp / s3 / smb\nwebdav / ftp / nfs / cloud)]
     Sel{{Transport\nselector}} -.chooses.-> T
     Store[(Postgres\nruns · items · chunks)] <-.state.-> Engine
 ```
@@ -84,6 +84,8 @@ Job specs can also be written in HCL — `movexa plan job.hcl` / `movexa run job
 | `movexa ls <uri>` / `cp <src> <dst>` | Ad-hoc listing / one-off copy. |
 | `movexa cancel <run-id>` | Cooperative cancel, rollback if `--atomic`. |
 | `movexa connectors` / `transports` | Capability matrices. |
+| `movexa connectors config add/list/get/rm` | Manage named, reusable connector configs (the `connector_config` table) — required for `drive://`/`dropbox://`/`onedrive://`, optional elsewhere. |
+| `movexa auth <provider> <config-name>` | Authorize an OAuth-based cloud connector by shelling out to the real `rclone authorize`; saves the resulting token into that connector config. |
 | `movexa serve` | REST API + embedded worker. |
 | `movexa worker` | Standalone pull-only worker (horizontal scale-out). |
 | `movexa gc` | Sweep abandoned partials / multipart uploads. |
@@ -101,7 +103,9 @@ Full flag reference: `movexa <command> --help`.
 | `webdav://` / `webdavs://` | ✅ | stream, server-side copy (native WebDAV `COPY`) |
 | `ftp://` / `ftps://` | ✅ | stream (one data connection at a time, per the FTP protocol — see `connectors/ftp`) |
 | `nfs://` | ✅ code-complete | stream — live end-to-end verification against a real NFSv3 server is an open gap, see docs/DEFERRED.md |
-| Azure Blob / GCS / Drive / Dropbox / OneDrive | 🔜 Phase 3 | — |
+| `azureblob://` | ✅ | stream, server-side copy (Copy Blob) — tested against Azurite |
+| `gcs://` | ✅ | stream, server-side copy — tested against fake-gcs-server |
+| `drive://` / `dropbox://` / `onedrive://` | ✅ code-complete | stream, server-side copy — OAuth via `movexa auth <provider> <config-name>` (shells out to the real `rclone authorize`, see `internal/cli/auth.go`); no open-source emulator exists for any of the three, so live end-to-end verification against a real authorized account is an open gap, see docs/DEFERRED.md |
 | Docker volumes / K8s PVCs / OCI / registries | 🔜 Phase 4 | — |
 | VMware / Proxmox / Hyper-V / KVM / VirtualBox | 🔜 Phase 5 | — |
 | MySQL / Postgres / Mongo / Redis / Elasticsearch | 🔜 Phase 6 | — |

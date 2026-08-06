@@ -27,8 +27,11 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 
 ## Phase 3 — Cloud
 
-- [ ] Azure Blob, GCS, Google Drive, Dropbox, OneDrive connectors (rclone backends behind `pkg/connector`)
-- [ ] Cross-cloud server-side copy where the provider supports it
+- [x] `connectors/rclonefs`: shared adapter wrapping any rclone `fs.Fs` behind `pkg/connector.Session`/`Writer`/`Copier` — one adapter, five thin connectors, each backend imported directly (never `backend/all`)
+- [x] Azure Blob, GCS connectors — key-based auth, tested against real emulators (Azurite, fake-gcs-server)
+- [x] Google Drive, Dropbox, OneDrive connectors — OAuth via `movexa auth` (shells out to the real `rclone authorize`, arm's-length subprocess like croc/rsync); code-complete and DB-round-trip-tested, but no open-source emulator exists for any of the three, so live end-to-end verification against a real authorized account is an open gap — see docs/DEFERRED.md
+- [x] `connector_config` (dormant since Phase 1) finally wired up: `movexa connectors config add/list/get/rm` CLI + matching REST endpoints, plus a new `oauth_token` column for OAuth connectors' live-refreshing token state
+- [x] Same-provider server-side copy (Azure Blob Copy Blob, GCS object copy, Drive/Dropbox/OneDrive copy APIs) — picked up by the existing `internal/selector`/`transports/servercopy` with zero code changes, confirmed real for Azure Blob and GCS via `connector.Copier` round-trip tests. "Cross-cloud" copy (different providers) is never a free operation anywhere — that's a normal read+write transfer, not server-side, and gets no special casing
 
 ## Phase 4 — Containers
 
