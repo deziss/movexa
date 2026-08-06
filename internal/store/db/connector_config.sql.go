@@ -12,7 +12,7 @@ import (
 const createConnectorConfig = `-- name: CreateConnectorConfig :one
 INSERT INTO connector_config (name, scheme, config, secret_ref)
 VALUES ($1, $2, $3, $4)
-RETURNING id, name, scheme, config, secret_ref
+RETURNING id, name, scheme, config, secret_ref, oauth_token
 `
 
 type CreateConnectorConfigParams struct {
@@ -36,6 +36,7 @@ func (q *Queries) CreateConnectorConfig(ctx context.Context, db DBTX, arg Create
 		&i.Scheme,
 		&i.Config,
 		&i.SecretRef,
+		&i.OauthToken,
 	)
 	return i, err
 }
@@ -53,7 +54,7 @@ func (q *Queries) DeleteConnectorConfig(ctx context.Context, db DBTX, name strin
 }
 
 const getConnectorConfigByName = `-- name: GetConnectorConfigByName :one
-SELECT id, name, scheme, config, secret_ref FROM connector_config WHERE name = $1
+SELECT id, name, scheme, config, secret_ref, oauth_token FROM connector_config WHERE name = $1
 `
 
 func (q *Queries) GetConnectorConfigByName(ctx context.Context, db DBTX, name string) (ConnectorConfig, error) {
@@ -65,12 +66,13 @@ func (q *Queries) GetConnectorConfigByName(ctx context.Context, db DBTX, name st
 		&i.Scheme,
 		&i.Config,
 		&i.SecretRef,
+		&i.OauthToken,
 	)
 	return i, err
 }
 
 const listConnectorConfigs = `-- name: ListConnectorConfigs :many
-SELECT id, name, scheme, config, secret_ref FROM connector_config ORDER BY name
+SELECT id, name, scheme, config, secret_ref, oauth_token FROM connector_config ORDER BY name
 `
 
 func (q *Queries) ListConnectorConfigs(ctx context.Context, db DBTX) ([]ConnectorConfig, error) {
@@ -88,6 +90,7 @@ func (q *Queries) ListConnectorConfigs(ctx context.Context, db DBTX) ([]Connecto
 			&i.Scheme,
 			&i.Config,
 			&i.SecretRef,
+			&i.OauthToken,
 		); err != nil {
 			return nil, err
 		}
@@ -97,4 +100,33 @@ func (q *Queries) ListConnectorConfigs(ctx context.Context, db DBTX) ([]Connecto
 		return nil, err
 	}
 	return items, nil
+}
+
+const setConnectorConfigOAuthToken = `-- name: SetConnectorConfigOAuthToken :one
+UPDATE connector_config SET oauth_token = $2 WHERE name = $1
+RETURNING id, name, scheme, config, secret_ref, oauth_token
+`
+
+type SetConnectorConfigOAuthTokenParams struct {
+	Name       string `json:"name"`
+	OauthToken []byte `json:"oauth_token"`
+}
+
+// Sets/replaces the whole oauth_token blob — the write path
+// connectors/rclonefs's configmap.Mapper.Set uses on every OAuth token
+// refresh, and movexa auth's initial-authorization path uses to store the
+// first token. Always a full replace, never a merge: rclone's own token
+// JSON is the single source of truth for these fields.
+func (q *Queries) SetConnectorConfigOAuthToken(ctx context.Context, db DBTX, arg SetConnectorConfigOAuthTokenParams) (ConnectorConfig, error) {
+	row := db.QueryRow(ctx, setConnectorConfigOAuthToken, arg.Name, arg.OauthToken)
+	var i ConnectorConfig
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Scheme,
+		&i.Config,
+		&i.SecretRef,
+		&i.OauthToken,
+	)
+	return i, err
 }

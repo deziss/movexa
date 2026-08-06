@@ -39,11 +39,12 @@ type ChunkState struct {
 }
 
 type ConnectorConfig struct {
-	ID        uuid.UUID `json:"id"`
-	Name      string    `json:"name"`
-	Scheme    string    `json:"scheme"`
-	Config    []byte    `json:"config"`
-	SecretRef *string   `json:"secret_ref"`
+	ID         uuid.UUID `json:"id"`
+	Name       string    `json:"name"`
+	Scheme     string    `json:"scheme"`
+	Config     []byte    `json:"config"`
+	SecretRef  *string   `json:"secret_ref"`
+	OauthToken []byte    `json:"oauth_token"`
 }
 
 type Job struct {

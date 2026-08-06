@@ -45,6 +45,16 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /api/v1/connectors/{scheme}", protected(s.handleGetConnector))
 	mux.Handle("GET /api/v1/transports", protected(s.handleListTransports))
 
+	// connector-configs: named, reusable connector configurations
+	// (connector_config table) — a distinct resource from /connectors
+	// above (which lists in-process registered SCHEMES, not persisted
+	// named configs). See internal/cli/connector_config.go's doc comment
+	// for why these two are kept namespace-separate rather than nested.
+	mux.Handle("POST /api/v1/connector-configs", mutating(s.handleCreateConnectorConfig))
+	mux.Handle("GET /api/v1/connector-configs", protected(s.handleListConnectorConfigs))
+	mux.Handle("GET /api/v1/connector-configs/{name}", protected(s.handleGetConnectorConfig))
+	mux.Handle("DELETE /api/v1/connector-configs/{name}", mutating(s.handleDeleteConnectorConfig))
+
 	mux.Handle("GET /api/v1/endpoints/ls", protected(s.handleEndpointsLs))
 
 	return mux

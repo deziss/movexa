@@ -7,9 +7,14 @@
 package connreg
 
 import (
+	_ "github.com/deziss/movexa/connectors/azureblob"
+	_ "github.com/deziss/movexa/connectors/drive"
+	_ "github.com/deziss/movexa/connectors/dropbox"
 	_ "github.com/deziss/movexa/connectors/ftp"
+	_ "github.com/deziss/movexa/connectors/gcs"
 	_ "github.com/deziss/movexa/connectors/local"
 	_ "github.com/deziss/movexa/connectors/nfs"
+	_ "github.com/deziss/movexa/connectors/onedrive"
 	_ "github.com/deziss/movexa/connectors/s3"
 	_ "github.com/deziss/movexa/connectors/sftp"
 	_ "github.com/deziss/movexa/connectors/smb"

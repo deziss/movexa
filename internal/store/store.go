@@ -594,6 +594,19 @@ func (s *Store) DeleteConnectorConfig(ctx context.Context, name string) (bool, e
 	return n > 0, err
 }
 
+// SetConnectorConfigOAuthToken replaces the named config's whole oauth_token
+// blob — see the query's own doc comment for why this is a full replace,
+// never a merge. This is the persistence half of connectors/rclonefs's
+// configmap.Mapper.Set bridge: an OAuth backend's token refresh calls
+// Set("token", newTokenJSON), and the connector-specific Mapper built for
+// an oauth-backed connector_config wraps this method as its extra
+// configmap.Setter.
+func (s *Store) SetConnectorConfigOAuthToken(ctx context.Context, name string, oauthToken []byte) (db.ConnectorConfig, error) {
+	return s.q.SetConnectorConfigOAuthToken(ctx, s.pool, db.SetConnectorConfigOAuthTokenParams{
+		Name: name, OauthToken: oauthToken,
+	})
+}
+
 // --- Audit log -----------------------------------------------------------
 
 // InsertAuditLog journals one mutating operation. See AGENTS.md: every

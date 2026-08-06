@@ -77,6 +77,7 @@ func NewRootCmd() *cobra.Command {
 		newCancelCmd(g),
 		newConnectorsCmd(g),
 		newTransportsCmd(g),
+		newAuthCmd(g),
 		newJobsCmd(g),
 		newServeCmd(g),
 		newWorkerCmd(g),

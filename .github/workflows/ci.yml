@@ -21,13 +21,27 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v6
         with: { version: latest }
-      - name: banned-dependency gate (rclone-as-lib, aws-sdk-go v1 must be absent in Phase 1)
+      - name: banned-dependency gate (rclone backend/all + non-approved backends, aws-sdk-go v1 must be absent — see docs/adr/0003)
         run: |
-          if go list -deps ./... 2>/dev/null | grep -qx "github.com/rclone/rclone"; then
-            echo "::error::rclone must not be a dependency in Phase 1 (see docs/adr/0003)"; exit 1
-          fi
           if go list -deps ./... 2>/dev/null | grep -qx "github.com/aws/aws-sdk-go"; then
             echo "::error::aws-sdk-go v1 must not be a dependency — use aws-sdk-go-v2"; exit 1
+          fi
+          if go list -deps ./... 2>/dev/null | grep -qx "github.com/rclone/rclone/backend/all"; then
+            echo "::error::rclone backend/all must never be imported — pulls in every backend (incl. aws-sdk-go v1 transitively), see docs/adr/0003"; exit 1
+          fi
+          # Phase 3 allows exactly 5 cloud backends (azureblob, googlecloudstorage,
+          # drive, dropbox, onedrive), imported directly per docs/adr/0003, plus
+          # their own legitimate transitive subpackages and two backend-agnostic
+          # rclone-core packages (overview: docs metadata only; crypt: pulled in
+          # transitively by fs/operations, which backend/drive itself depends on).
+          # Any OTHER rclone/backend/* package showing up means something started
+          # importing a backend nobody asked for.
+          allowed='^github\.com/rclone/rclone/backend/(azureblob(/arrowlist|/auth)?|googlecloudstorage|drive|dropbox(/dbhash)?|onedrive(/api|/quickxorhash)?|overview|crypt(/pkcs7)?)$'
+          bad=$(go list -deps ./... 2>/dev/null | grep '^github\.com/rclone/rclone/backend/' | grep -Ev "$allowed" || true)
+          if [ -n "$bad" ]; then
+            echo "::error::unapproved rclone backend package(s) imported (only the 5 Phase 3 cloud backends are allowed, see docs/adr/0003):"
+            echo "$bad"
+            exit 1
           fi
       - name: binary size budget
         run: |

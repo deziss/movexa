@@ -29,6 +29,7 @@ func newConnectorsCmd(g *Globals) *cobra.Command {
 			return runConnectorDescribe(cmd, g, args[0])
 		},
 	})
+	cmd.AddCommand(newConnectorConfigCmd(g))
 	return cmd
 }
 

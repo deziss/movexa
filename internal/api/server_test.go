@@ -374,3 +374,90 @@ func TestMetricsEndpointServesPrometheusFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectorConfigCRUD(t *testing.T) {
+	ts, _ := testServer(t)
+	name := fmt.Sprintf("test-azureblob-%d", time.Now().UnixNano())
+
+	createBody, err := json.Marshal(map[string]any{
+		"name":       name,
+		"scheme":     "azureblob",
+		"config":     map[string]string{"account": "devstoreaccount1"},
+		"secret_ref": "env:MOVEXA_AZUREBLOB_KEY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodPost, ts.URL+"/api/v1/connector-configs", createBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("POST /connector-configs status = %d, body: %s", createResp.StatusCode, body)
+	}
+
+	listResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodGet, ts.URL+"/api/v1/connector-configs", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listResp.Body.Close()
+	var configs []struct {
+		Name          string `json:"name"`
+		Scheme        string `json:"scheme"`
+		HasOAuthToken bool   `json:"has_oauth_token"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&configs); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range configs {
+		if c.Name == name {
+			found = true
+			if c.Scheme != "azureblob" {
+				t.Fatalf("listed config scheme = %q, want azureblob", c.Scheme)
+			}
+			if c.HasOAuthToken {
+				t.Fatal("freshly created config reports has_oauth_token = true, want false")
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("GET /connector-configs did not list %q; got %+v", name, configs)
+	}
+
+	getResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodGet, ts.URL+"/api/v1/connector-configs/"+name, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getResp.Body.Close()
+	var got struct {
+		Name      string `json:"name"`
+		SecretRef string `json:"secret_ref"`
+	}
+	if err := json.NewDecoder(getResp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.SecretRef != "env:MOVEXA_AZUREBLOB_KEY" {
+		t.Fatalf("GET connector config secret_ref = %q, want env:MOVEXA_AZUREBLOB_KEY", got.SecretRef)
+	}
+
+	delResp, err := http.DefaultClient.Do(authedRequest(t, http.MethodDelete, ts.URL+"/api/v1/connector-configs/"+name, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /connector-configs/%s status = %d, want 204", name, delResp.StatusCode)
+	}
+
+	getAfterDelete, err := http.DefaultClient.Do(authedRequest(t, http.MethodGet, ts.URL+"/api/v1/connector-configs/"+name, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getAfterDelete.Body.Close()
+	if getAfterDelete.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET after delete status = %d, want 404", getAfterDelete.StatusCode)
+	}
+}

@@ -30,6 +30,7 @@ web/node_modules/
 web/.next/
 web/out/
 web/.turbo/
+web/.pnpm-store/
 
 # Task / test artifacts
 /test/e2e/.tmp/
