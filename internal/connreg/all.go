@@ -14,6 +14,7 @@ import (
 	_ "github.com/deziss/movexa/connectors/gcs"
 	_ "github.com/deziss/movexa/connectors/local"
 	_ "github.com/deziss/movexa/connectors/nfs"
+	_ "github.com/deziss/movexa/connectors/oci"
 	_ "github.com/deziss/movexa/connectors/onedrive"
 	_ "github.com/deziss/movexa/connectors/s3"
 	_ "github.com/deziss/movexa/connectors/sftp"

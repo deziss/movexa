@@ -93,6 +93,14 @@ services:
     command: ["-scheme", "http", "-port", "4443", "-public-host", "127.0.0.1:4443"]
     ports: ["4443:4443"]
 
+  # The official minimal OCI Distribution Spec reference implementation —
+  # real registry semantics (including the cross-repo blob mount
+  # connectors/oci's Copier relies on), no real registry account needed.
+  # Anonymous read/write, matching connectors/oci's tests.
+  registry:
+    image: registry:2
+    ports: ["5000:5000"]
+
   # Best-effort: NFS-in-Docker needs the host kernel's nfsd module and
   # usually --privileged, and this specific image defaults to NFSv4-only
   # unless the server's own config enables v3 — see connectors/nfs's
