@@ -21,12 +21,18 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 
-	protected := func(h http.HandlerFunc) http.Handler { return s.Auth(h) }
-	mutating := func(h http.HandlerFunc) http.Handler { return s.Auth(RequireRole(RoleOperator)(h).ServeHTTP) }
+	// Global robustness middlewares
+	withRobustness := func(h http.Handler) http.Handler {
+		return Recoverer(RequestID(Logger(RateLimit(h))))
+	}
+
+	protected := func(h http.HandlerFunc) http.Handler { return withRobustness(s.Auth(h)) }
+	mutating := func(h http.HandlerFunc) http.Handler { return withRobustness(s.Auth(RequireRole(RoleOperator)(h).ServeHTTP)) }
 
 	mux.Handle("POST /api/v1/jobs", mutating(s.handleCreateJob))
 	mux.Handle("GET /api/v1/jobs", protected(s.handleListJobs))
 	mux.Handle("GET /api/v1/jobs/{id}", protected(s.handleGetJob))
+	mux.Handle("PUT /api/v1/jobs/{id}", mutating(s.handleUpdateJob))
 	mux.Handle("DELETE /api/v1/jobs/{id}", mutating(s.handleDeleteJob))
 	mux.Handle("POST /api/v1/jobs/{id}/plan", mutating(s.handlePlanJob))
 	mux.Handle("POST /api/v1/jobs/{id}/runs", mutating(s.handleCreateRun))
@@ -56,6 +62,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("DELETE /api/v1/connector-configs/{name}", mutating(s.handleDeleteConnectorConfig))
 
 	mux.Handle("GET /api/v1/endpoints/ls", protected(s.handleEndpointsLs))
+	mux.Handle("GET /api/v1/audit-logs", protected(s.handleListAuditLogs))
 
 	return mux
 }

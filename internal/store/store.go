@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -141,11 +142,30 @@ func (s *Store) DeleteJob(ctx context.Context, id uuid.UUID) (bool, error) {
 	return n > 0, err
 }
 
+func (s *Store) UpdateJob(ctx context.Context, id uuid.UUID, name string, spec movexatypes.JobSpec, schedule string) (db.Job, error) {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return db.Job{}, fmt.Errorf("store: marshal job spec: %w", err)
+	}
+	return s.q.UpdateJob(ctx, s.pool, db.UpdateJobParams{
+		ID:       id,
+		Name:     name,
+		Spec:     raw,
+		Schedule: nullString(schedule),
+	})
+}
+
 // DecodeJobSpec unmarshals a stored Job's spec back into a movexatypes.JobSpec.
 func DecodeJobSpec(j db.Job) (movexatypes.JobSpec, error) {
 	var spec movexatypes.JobSpec
 	if err := json.Unmarshal(j.Spec, &spec); err != nil {
 		return movexatypes.JobSpec{}, fmt.Errorf("store: unmarshal job spec: %w", err)
+	}
+	if spec.Source.URI != "" && !strings.Contains(spec.Source.URI, "://") && (strings.HasPrefix(spec.Source.URI, "/") || strings.HasPrefix(spec.Source.URI, "./") || strings.HasPrefix(spec.Source.URI, "~")) {
+		spec.Source.URI = "file://" + spec.Source.URI
+	}
+	if spec.Dest.URI != "" && !strings.Contains(spec.Dest.URI, "://") && (strings.HasPrefix(spec.Dest.URI, "/") || strings.HasPrefix(spec.Dest.URI, "./") || strings.HasPrefix(spec.Dest.URI, "~")) {
+		spec.Dest.URI = "file://" + spec.Dest.URI
 	}
 	return spec, nil
 }

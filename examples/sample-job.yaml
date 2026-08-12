@@ -1,0 +1,9 @@
+name: "s3-to-postgres-migration"
+source:
+  uri: "s3://my-backup-bucket/data.tar.gz"
+dest:
+  uri: "postgres://admin:pass@db.internal:5432/analytics"
+verify:
+  mode: "checksum"
+options:
+  concurrency: 8

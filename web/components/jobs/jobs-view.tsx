@@ -18,12 +18,15 @@ const columns = [
     header: "Name",
     cell: (info) => <span className="font-medium">{info.getValue()}</span>,
   }),
-  columnHelper.accessor("mode", {
+  columnHelper.accessor((row) => row.spec?.mode, {
+    id: "mode",
     header: "Mode",
-    cell: (info) => <Badge variant="secondary">{info.getValue()}</Badge>,
+    cell: (info) => <Badge variant="secondary">{info.getValue() ?? "oneshot"}</Badge>,
   }),
-  columnHelper.accessor("transport", {
+  columnHelper.accessor((row) => row.spec?.transport, {
+    id: "transport",
     header: "Transport",
+    cell: (info) => info.getValue() || "auto",
   }),
   columnHelper.accessor("schedule", {
     header: "Schedule",

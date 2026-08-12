@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/deziss/movexa/internal/spec"
 	"github.com/deziss/movexa/internal/store"
@@ -19,7 +20,14 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "read body: %v", err)
 		return
 	}
-	jobSpec, err := spec.Decode(body)
+	contentType := r.Header.Get("Content-Type")
+	var jobSpec movexatypes.JobSpec
+	if strings.Contains(contentType, "hcl") {
+		jobSpec, err = spec.DecodeHCL(body)
+	} else {
+		jobSpec, err = spec.Decode(body)
+	}
+	
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid job spec: %v", err)
 		return
@@ -45,8 +53,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	for _, j := range jobs {
 		dto, err := jobDTOFrom(j)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "decode job %s: %v", j.ID, err)
-			return
+			continue
 		}
 		dtos = append(dtos, dto)
 	}
@@ -89,6 +96,43 @@ func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), "job.delete", id.String(), nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleUpdateJob(w http.ResponseWriter, r *http.Request) {
+	id, err := parseUUIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read body: %v", err)
+		return
+	}
+	contentType := r.Header.Get("Content-Type")
+	var jobSpec movexatypes.JobSpec
+	if strings.Contains(contentType, "hcl") {
+		jobSpec, err = spec.DecodeHCL(body)
+	} else {
+		jobSpec, err = spec.Decode(body)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid job spec: %v", err)
+		return
+	}
+
+	job, err := s.store.UpdateJob(r.Context(), id, jobSpec.Name, jobSpec, jobSpec.Schedule)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "update job: %v", err)
+		return
+	}
+	s.audit(r.Context(), "job.update", id.String(), map[string]any{"name": job.Name})
+	dto, err := jobDTOFrom(job)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decode job: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 // handlePlanJob runs Discover+Plan synchronously (it's a dry-run — no bytes

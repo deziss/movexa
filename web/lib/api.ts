@@ -145,10 +145,13 @@ export interface JobSpec {
  * POST body; `id` + timestamps are the conservative superset a stored REST
  * resource needs (and what the jobs-list page's columns require).
  */
-export interface Job extends JobSpec {
+export interface Job {
   id: string;
+  name: string;
+  spec: JobSpec;
+  schedule?: string;
   created_at: string;
-  updated_at?: string;
+  created_by?: string;
 }
 
 export interface PlanCounts {
@@ -225,9 +228,18 @@ export interface RunProgressEvent {
   speed_bps: number;
 }
 
+export interface ConnectorCapabilities {
+  random_read?: boolean;
+  random_write?: boolean;
+  server_copy?: boolean;
+  multipart?: boolean;
+  native_hash?: string;
+  location?: string;
+}
+
 export interface ConnectorInfo {
   scheme: string;
-  capabilities: string[];
+  capabilities: ConnectorCapabilities;
 }
 
 export interface EndpointObject {
@@ -336,6 +348,10 @@ export function getJob(id: string): Promise<Job> {
   return apiFetch<Job>(`/jobs/${encodeURIComponent(id)}`);
 }
 
+export function updateJob(id: string, spec: JobSpec): Promise<Job> {
+  return apiFetch<Job>(`/jobs/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(spec) });
+}
+
 export function deleteJob(id: string): Promise<void> {
   return apiFetch<void>(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
@@ -380,8 +396,17 @@ export function getRun(id: string): Promise<Run> {
   return apiFetch<Run>(`/runs/${encodeURIComponent(id)}`);
 }
 
-export function listRunItems(id: string): Promise<TransferItem[]> {
-  return apiFetch<TransferItem[]>(`/runs/${encodeURIComponent(id)}/items`);
+export interface PagedResponse<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export async function listRunItems(id: string): Promise<TransferItem[]> {
+  const res = await apiFetch<PagedResponse<TransferItem> | TransferItem[]>(`/runs/${encodeURIComponent(id)}/items`);
+  if (Array.isArray(res)) return res;
+  return res?.items ?? [];
 }
 
 export function listRunVerify(id: string): Promise<VerifyResult[]> {
@@ -414,8 +439,38 @@ export function runProgressStreamUrl(id: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Connectors / transports / endpoint browser
+// Connectors / transports / endpoint browser / connector configs
 // ---------------------------------------------------------------------------
+
+export interface ConnectorConfig {
+  name: string;
+  scheme: string;
+  config: Record<string, any>;
+  secret_ref?: string;
+  has_oauth_token?: boolean;
+}
+
+export function listConnectorConfigs(): Promise<ConnectorConfig[]> {
+  return apiFetch<ConnectorConfig[]>("/connector-configs");
+}
+
+export function createConnectorConfig(data: {
+  name: string;
+  scheme: string;
+  config?: Record<string, any>;
+  secret_ref?: string;
+}): Promise<ConnectorConfig> {
+  return apiFetch<ConnectorConfig>("/connector-configs", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteConnectorConfig(name: string): Promise<void> {
+  return apiFetch<void>(`/connector-configs/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  });
+}
 
 export function listConnectors(): Promise<ConnectorInfo[]> {
   return apiFetch<ConnectorInfo[]>("/connectors");
@@ -428,6 +483,24 @@ export function listTransports(): Promise<string[]> {
 export function browseEndpoint(uri: string): Promise<EndpointObject[]> {
   const qs = toQueryString({ uri });
   return apiFetch<EndpointObject[]>(`/endpoints/ls${qs}`);
+}
+
+// ---------------------------------------------------------------------------
+// Audit logs
+// ---------------------------------------------------------------------------
+
+export interface AuditLog {
+  id: number;
+  actor: string;
+  action: string;
+  target?: string;
+  meta?: Record<string, unknown>;
+  created_at: string;
+}
+
+export function listAuditLogs(target?: string, limit: number = 100): Promise<AuditLog[]> {
+  const qs = toQueryString({ target, limit: String(limit) });
+  return apiFetch<AuditLog[]>(`/audit-logs${qs}`);
 }
 
 // ---------------------------------------------------------------------------

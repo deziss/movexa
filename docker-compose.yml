@@ -144,6 +144,7 @@ services:
       MOVEXA_S3_SECRET_KEY: "password123"
       MOVEXA_S3_PATH_STYLE: "true"
       MOVEXA_API_TOKEN: "dev-token"
+      MOVEXA_JWT_SECRET: "dev-jwt-secret-change-in-production"
     ports: ["8080:8080"]
 
   # Next.js dashboard (web/). Runs `next dev` in a plain node image against
@@ -159,16 +160,13 @@ services:
   # requests to movexad's container-internal address before they leave Next's
   # own server, so the browser never makes a cross-origin request at all.
   web:
-    image: node:24
-    working_dir: /app
-    volumes:
-      - ./web:/app
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
     environment:
       NEXT_PUBLIC_MOVEXA_API_URL: "/api/v1"
       NEXT_PUBLIC_MOVEXA_API_TOKEN: "dev-token"
       MOVEXA_API_PROXY_ORIGIN: "http://movexad:8080"
-      CI: "true"
-    command: sh -c "corepack enable && pnpm install --ignore-scripts && pnpm dev"
     ports: ["3000:3000"]
     depends_on:
       - movexad

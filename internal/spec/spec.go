@@ -49,6 +49,12 @@ func Decode(raw []byte) (movexatypes.JobSpec, error) {
 }
 
 func applyDefaults(s *movexatypes.JobSpec) {
+	if s.Source.URI != "" && !strings.Contains(s.Source.URI, "://") && (strings.HasPrefix(s.Source.URI, "/") || strings.HasPrefix(s.Source.URI, "./") || strings.HasPrefix(s.Source.URI, "~")) {
+		s.Source.URI = "file://" + s.Source.URI
+	}
+	if s.Dest.URI != "" && !strings.Contains(s.Dest.URI, "://") && (strings.HasPrefix(s.Dest.URI, "/") || strings.HasPrefix(s.Dest.URI, "./") || strings.HasPrefix(s.Dest.URI, "~")) {
+		s.Dest.URI = "file://" + s.Dest.URI
+	}
 	if s.Mode == "" {
 		s.Mode = movexatypes.ModeOneshot
 	}

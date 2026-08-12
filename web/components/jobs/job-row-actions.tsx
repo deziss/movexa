@@ -28,6 +28,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { deleteJob, planJob, runJob, type Job, type Plan } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
+import { NewJobSheet } from "@/components/jobs/new-job-sheet";
 
 export function JobRowActions({ job }: { job: Job }) {
   const router = useRouter();
@@ -69,8 +70,22 @@ export function JobRowActions({ job }: { job: Job }) {
     },
   });
 
+  const [editOpen, setEditOpen] = useState(false);
+
   return (
     <div className="flex items-center justify-end gap-2">
+      <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+        Edit
+      </Button>
+
+      <NewJobSheet
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        jobId={job.id}
+        initialSpec={job.spec}
+        hideTrigger
+      />
+
       <Button variant="outline" size="sm" onClick={() => planMutation.mutate()} disabled={planMutation.isPending}>
         {planMutation.isPending ? "Planning…" : "Plan"}
       </Button>

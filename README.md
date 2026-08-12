@@ -88,6 +88,8 @@ Job specs can also be written in HCL — `movexa plan job.hcl` / `movexa run job
 | `movexa auth <provider> <config-name>` | Authorize an OAuth-based cloud connector by shelling out to the real `rclone authorize`; saves the resulting token into that connector config. |
 | `movexa serve` | REST API + embedded worker. |
 | `movexa worker` | Standalone pull-only worker (horizontal scale-out). |
+| `movexa audit` | Query audit log entries for mutating operations (`--target`, `--limit`, `--json`). |
+| `movexa advise <job.yaml>` | AI Migration Advisor: analyze job spec & recommend optimal transport, chunking, and concurrency (`--json`). |
 | `movexa gc` | Sweep abandoned partials / multipart uploads. |
 
 Full flag reference: `movexa <command> --help`.
@@ -106,9 +108,16 @@ Full flag reference: `movexa <command> --help`.
 | `azureblob://` | ✅ | stream, server-side copy (Copy Blob) — tested against Azurite |
 | `gcs://` | ✅ | stream, server-side copy — tested against fake-gcs-server |
 | `drive://` / `dropbox://` / `onedrive://` | ✅ code-complete | stream, server-side copy — OAuth via `movexa auth <provider> <config-name>` (shells out to the real `rclone authorize`, see `internal/cli/auth.go`); no open-source emulator exists for any of the three, so live end-to-end verification against a real authorized account is an open gap, see docs/DEFERRED.md |
-| Docker volumes / K8s PVCs / OCI / registries | 🔜 Phase 4 | — |
-| VMware / Proxmox / Hyper-V / KVM / VirtualBox | 🔜 Phase 5 | — |
-| MySQL / Postgres / Mongo / Redis / Elasticsearch | 🔜 Phase 6 | — |
+| `docker://` | ✅ | stream — helper container mount over Docker Engine API (`github.com/moby/moby/client`) |
+| `pvc://` | ✅ | stream — helper pod mount over Kubernetes API (`k8s.io/client-go`) |
+| `qemu://` / `kvm://` | ✅ | stream, ranged read/write — QEMU/KVM disk image migration (.qcow2, .vmdk, .raw) |
+| `proxmox://` / `pve://` | ✅ | stream — Proxmox VE REST API VM drive & config migration |
+| `vmware://` / `vsphere://` | ✅ | stream, ranged read — VMware ESXi & vSphere datastore VM disk migration |
+| `postgres://` / `postgresql://` | ✅ | stream — PostgreSQL schema & table data migration (`pgx/v5`, `pg_dump` fallback) |
+| `mysql://` / `mariadb://` | ✅ | stream — MySQL table & schema data migration (`go-sql-driver/mysql`, `mysqldump` fallback) |
+| `mongodb://` / `mongodb+srv://` | ✅ | stream — MongoDB BSON document & collection migration (`mongo-driver/v2`) |
+| `redis://` / `rediss://` | ✅ | stream — Redis key-space & DUMP/RESTORE migration (`go-redis/v9`) |
+| `elasticsearch://` / `es://` | ✅ | stream — Elasticsearch & OpenSearch index document bulk migration |
 
 `croc` (WAN/NAT-traversal transport, PAKE-secured relay) is also implemented with retry/backoff, relay-death detection, and disk-polled progress reporting — see `transports/croc`'s package doc comment for its current one-process-holds-both-ends scope.
 

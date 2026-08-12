@@ -11,3 +11,9 @@ SELECT * FROM jobs ORDER BY created_at DESC;
 
 -- name: DeleteJob :execrows
 DELETE FROM jobs WHERE id = $1;
+
+-- name: UpdateJob :one
+UPDATE jobs
+SET name = $2, spec = $3, schedule = $4
+WHERE id = $1
+RETURNING *;

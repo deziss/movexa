@@ -33,11 +33,13 @@ var (
 
 // Globals holds flags/config shared across every subcommand.
 type Globals struct {
-	ConfigPath string
-	DBURL      string
-	NATSURL    string
-	LogLevel   string
-	Output     string // "table" | "json"
+	ConfigPath    string
+	DBURL         string
+	NATSURL       string
+	WebhookURL    string
+	WebhookSecret string
+	LogLevel      string
+	Output        string // "table" | "json"
 }
 
 // NewRootCmd builds the full command tree. Exported so tests (and cmd/movexad,
@@ -62,6 +64,8 @@ func NewRootCmd() *cobra.Command {
 	pf.StringVar(&g.ConfigPath, "config", "", "config file (default $HOME/.config/movexa/config.yaml)")
 	pf.StringVar(&g.DBURL, "db-url", "", "Postgres connection string (env MOVEXA_DB_URL)")
 	pf.StringVar(&g.NATSURL, "nats-url", "", "NATS URL for live progress (env MOVEXA_NATS_URL); engine no-ops if unset")
+	pf.StringVar(&g.WebhookURL, "webhook-url", "", "Webhook Target URL for run lifecycle notifications (env MOVEXA_WEBHOOK_URL)")
+	pf.StringVar(&g.WebhookSecret, "webhook-secret", "", "Webhook HMAC-SHA256 signing secret (env MOVEXA_WEBHOOK_SECRET)")
 	pf.StringVar(&g.LogLevel, "log-level", "info", "debug|info|warn|error")
 	pf.StringVarP(&g.Output, "output", "o", "table", "table|json")
 
@@ -83,6 +87,8 @@ func NewRootCmd() *cobra.Command {
 		newWorkerCmd(g),
 		newGCCmd(g),
 		newConfigCmd(g),
+		newAuditCmd(g),
+		newAdviseCmd(g),
 	)
 	return root
 }
@@ -119,6 +125,16 @@ func bindConfig(cmd *cobra.Command, v *viper.Viper, g *Globals) error {
 	if !cmd.Flags().Changed("nats-url") {
 		if u := v.GetString("nats_url"); u != "" {
 			g.NATSURL = u
+		}
+	}
+	if !cmd.Flags().Changed("webhook-url") {
+		if u := v.GetString("webhook_url"); u != "" {
+			g.WebhookURL = u
+		}
+	}
+	if !cmd.Flags().Changed("webhook-secret") {
+		if s := v.GetString("webhook_secret"); s != "" {
+			g.WebhookSecret = s
 		}
 	}
 	return nil

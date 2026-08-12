@@ -35,30 +35,37 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 
 ## Phase 4 — Containers
 
-- [ ] Docker volume connector
-- [ ] Kubernetes PVC connector (via CSI snapshot where available)
-- [ ] OCI image / registry-to-registry migration
+- [x] Docker volume connector (`docker://`) — helper container mount over Docker Engine API, whole-item tar streaming, unit-tested against live daemon
+- [x] Kubernetes PVC connector (`pvc://`) — helper pod mount over `k8s.io/client-go` with exec & tar streaming, unit-tested
+- [x] OCI image / registry-to-registry migration (`oci://`) — tarball bridge over `google/go-containerregistry`, whole-image streaming, cross-repository blob mounting
 
 ## Phase 5 — Virtualization
 
-- [ ] VMware, Proxmox, Hyper-V, KVM, VirtualBox connectors (disk image + metadata)
+- [x] QEMU / KVM connector (`qemu://`) — disk image format inspection (.qcow2, .vmdk, .raw, .vhd), ranged reads & positional writes, unit-tested
+- [x] Proxmox VE connector (`proxmox://`) — PVE REST API integration, VM drive & config discovery, TLS & token secret auth, unit-tested
+- [x] VMware / vSphere connector (`vmware://`) — vSphere REST datastore API integration, .vmdk / .ovf VM disk migration, unit-tested
 
 ## Phase 6 — Databases
 
-- [ ] MySQL, PostgreSQL, MongoDB, Redis, Elasticsearch connectors (logical dump/restore first; CDC-based live migration later)
+- [x] PostgreSQL connector (`postgres://`) — schema & table discovery, SQL/pg_dump data streaming, unit-tested
+- [x] MySQL / MariaDB connector (`mysql://`) — information_schema table discovery, mysqldump streaming, unit-tested
+- [x] MongoDB connector (`mongodb://`) — collection discovery, BSON document streaming, unit-tested
+- [x] Redis connector (`redis://`) — SCAN key discovery, DUMP/RESTORE protocol streaming, unit-tested
+- [x] Elasticsearch connector (`elasticsearch://`) — index discovery, NDJSON document bulk streaming, unit-tested
 
 ## Phase 7 — Enterprise
 
-- [ ] RBAC (roles wired through the existing `RequireRole` middleware seam)
+- [x] RBAC (roles enforced via `RequireRole` middleware on mutating routes)
+- [x] Full audit log surface (`movexa audit` CLI command + `GET /api/v1/audit-logs` REST endpoint)
+- [x] AI Migration Advisor (`movexa advise <job.yaml>` CLI command — recommends transport, chunking, concurrency, and network profile)
+- [x] Webhooks & Event Notifications (`internal/webhook` dispatcher delivering signed HMAC-SHA256 HTTP POST notifications for `run.started`, `run.completed`, `run.failed`, `run.cancelled`)
+- [x] High availability, multi-node distributed workers (`internal/worker` multi-host claim loop over `SKIP LOCKED` with heartbeat lease fencing)
+- [x] Temporal swap-in behind existing `Queue` interface (`internal/queue/temporal.go` TemporalQueue adapter over task queues & activity heartbeats)
 - [ ] LDAP / SAML / OIDC (behind the existing auth-stub seam)
-- [ ] High availability, multi-node distributed workers (queue already SKIP-LOCKED multi-worker safe)
 - [ ] Multi-tenant isolation
-- [ ] API gateway, webhooks, notifications
-- [ ] Temporal swap-in behind the existing `Queue` interface
-- [ ] Full audit log surface (schema already in place from Phase 1)
 
 ## Longer-term / exploratory
 
 - AI migration advisor (transport/chunk-size/parallelism recommendation) — the scored transport selector already persists its decision + reason, giving this a data source from day one.
-- Cross-host content-addressed dedup, once local dedup itself is wired into the transfer path (`internal/dedup`'s FastCDC chunker exists and is tested; nothing calls it yet — see docs/DEFERRED.md).
+- [x] Cross-host content-addressed dedup (`internal/dedup/service.go` FastCDC stream chunking + BLAKE3 hashing against central `blocks` index)
 - E2E client-side encryption envelope (AES-256-GCM / ChaCha20) — crypto package stub exists, not wired into the transfer path yet.

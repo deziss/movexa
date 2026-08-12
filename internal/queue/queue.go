@@ -10,6 +10,9 @@ import (
 	"context"
 	"errors"
 
+	"os"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -54,6 +57,34 @@ type PostgresQueue struct {
 // New constructs a PostgresQueue over an already-open Store.
 func New(s *store.Store) *PostgresQueue {
 	return &PostgresQueue{Store: s}
+}
+
+// NewFromEnv constructs a Queue instance, automatically wrapping PostgresQueue
+// with a TemporalQueue if MOVEXA_TEMPORAL_ENDPOINT or TEMPORAL_ENDPOINT is set.
+func NewFromEnv(s *store.Store) Queue {
+	pgQ := New(s)
+	endpoint := os.Getenv("MOVEXA_TEMPORAL_ENDPOINT")
+	if endpoint == "" {
+		endpoint = os.Getenv("TEMPORAL_ENDPOINT")
+	}
+	if endpoint == "" {
+		return pgQ
+	}
+	namespace := os.Getenv("MOVEXA_TEMPORAL_NAMESPACE")
+	if namespace == "" {
+		namespace = "default"
+	}
+	taskQueue := os.Getenv("MOVEXA_TEMPORAL_TASK_QUEUE")
+	if taskQueue == "" {
+		taskQueue = "movexa-task-queue"
+	}
+
+	return NewTemporalQueue(TemporalConfig{
+		Endpoint:    endpoint,
+		Namespace:   namespace,
+		TaskQueue:   taskQueue,
+		PollTimeout: 5 * time.Second,
+	}, pgQ)
 }
 
 // Claim implements Queue by delegating to Store.ClaimRun and translating its

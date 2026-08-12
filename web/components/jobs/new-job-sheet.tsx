@@ -28,10 +28,15 @@ import { SortableGlobList } from "@/components/jobs/sortable-glob-list";
 import {
   createDefaultJobSpec,
   createJob,
+  listConnectorConfigs,
+  updateJob,
+  type ConnectorConfig,
   type JobSpec,
   type SyncMode,
   type VerifyMode,
 } from "@/lib/api";
+import { SavedRemotesSheet } from "@/components/connectors/saved-remotes-sheet";
+import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query-keys";
 
 // "continuous" sync mode exists in the JobSpec contract but no Phase 1
@@ -86,11 +91,15 @@ function droppedEntryName(e: DragEvent<HTMLElement>): string | null {
 
 export function NewJobSheet({
   prefill,
+  initialSpec,
+  jobId,
   open: openProp,
   onOpenChange: onOpenChangeProp,
   hideTrigger,
 }: {
   prefill?: Partial<Pick<JobSpec, "source" | "dest">>;
+  initialSpec?: JobSpec;
+  jobId?: string;
   /** Controlled open state — e.g. EndpointBrowser opens this programmatically
    * after a drag-drop, with no visible trigger of its own (see hideTrigger). */
   open?: boolean;
@@ -99,7 +108,8 @@ export function NewJobSheet({
 }) {
   const [openState, setOpenState] = useState(false);
   const open = openProp ?? openState;
-  const [spec, setSpec] = useState<JobSpec>(() => ({ ...createDefaultJobSpec(), ...prefill }));
+  const isEditing = Boolean(jobId);
+  const [spec, setSpec] = useState<JobSpec>(() => initialSpec ?? { ...createDefaultJobSpec(), ...prefill });
   const [tab, setTab] = useState("basics");
   const { advanced: globalAdvanced } = useAdvancedMode();
   // Per-form override, defaulting to the global preference each time the
@@ -111,20 +121,48 @@ export function NewJobSheet({
   const [resetKey, setResetKey] = useState(0);
   const queryClient = useQueryClient();
 
+  const { data: savedRemotes } = useQuery({
+    queryKey: ["connector-configs"],
+    queryFn: () => listConnectorConfigs(),
+  });
+
+  function constructUri(cfg: ConnectorConfig): string {
+    const c = cfg.config || {};
+    if (cfg.scheme === "s3") {
+      const path = c.path || "bucket";
+      const params = new URLSearchParams();
+      if (c.endpoint) params.set("endpoint", c.endpoint);
+      if (c.region) params.set("region", c.region);
+      if (c.access_key) params.set("access_key", c.access_key);
+      const qs = params.toString();
+      return `s3://${path}${qs ? `?${qs}` : ""}`;
+    }
+    if (cfg.scheme === "sftp") {
+      const host = c.endpoint || "host";
+      const path = c.path ? (c.path.startsWith("/") ? c.path : `/${c.path}`) : "/";
+      return `sftp://${host}${path}`;
+    }
+    if (cfg.scheme === "file") {
+      const path = c.path || "/";
+      return `file://${path.startsWith("/") ? path : `/${path}`}`;
+    }
+    return `${cfg.scheme}://${c.endpoint || c.path || "target"}`;
+  }
+
   function closeSheet() {
     setOpenState(false);
     onOpenChangeProp?.(false);
   }
 
   const mutation = useMutation({
-    mutationFn: (body: JobSpec) => createJob(body),
-    onSuccess: (created) => {
-      toast.success(`Job "${created.name}" created`);
+    mutationFn: (body: JobSpec) => (jobId ? updateJob(jobId, body) : createJob(body)),
+    onSuccess: (saved) => {
+      toast.success(jobId ? `Job "${saved.name}" updated` : `Job "${saved.name}" created`);
       queryClient.invalidateQueries({ queryKey: queryKeys.jobs });
       closeSheet();
     },
     onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to create job");
+      toast.error(error instanceof Error ? error.message : jobId ? "Failed to update job" : "Failed to create job");
     },
   });
 
@@ -152,7 +190,7 @@ export function NewJobSheet({
         setOpenState(next);
         onOpenChangeProp?.(next);
         if (next) {
-          setSpec({ ...createDefaultJobSpec(), ...prefill });
+          setSpec(initialSpec ?? { ...createDefaultJobSpec(), ...prefill });
           setFormAdvanced(globalAdvanced);
           setResetKey((k) => k + 1);
         } else {
@@ -163,7 +201,7 @@ export function NewJobSheet({
       {!hideTrigger && <SheetTrigger className={buttonVariants({ size: "sm" })}>New Job</SheetTrigger>}
       <SheetContent className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-2xl">
         <SheetHeader>
-          <SheetTitle>New migration job</SheetTitle>
+          <SheetTitle>{isEditing ? "Edit migration job" : "New migration job"}</SheetTitle>
           <SheetDescription>
             Movexa plans a diff, picks a transport, transfers, then verifies.
           </SheetDescription>
@@ -222,7 +260,20 @@ export function NewJobSheet({
           className="flex flex-1 flex-col overflow-hidden"
           onSubmit={(e) => {
             e.preventDefault();
-            if (canSubmit) mutation.mutate(spec);
+            if (!canSubmit) return;
+            const normalizeUri = (uri: string) => {
+              const u = uri.trim();
+              if (!u.includes("://") && (u.startsWith("/") || u.startsWith("./") || u.startsWith("~"))) {
+                return `file://${u}`;
+              }
+              return u;
+            };
+            const payload: JobSpec = {
+              ...spec,
+              source: { ...spec.source, uri: normalizeUri(spec.source.uri) },
+              dest: { ...spec.dest, uri: normalizeUri(spec.dest.uri) },
+            };
+            mutation.mutate(payload);
           }}
         >
           <Tabs value={tab} onValueChange={setTab} className="flex-1 overflow-hidden px-4 py-3">
@@ -269,12 +320,39 @@ export function NewJobSheet({
                   );
                 }}
               >
-                <Label htmlFor="job-source">
-                  Source URI <span className="text-muted-foreground">(drop a file/folder here)</span>
-                </Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="job-source">
+                    Source URI <span className="text-muted-foreground">(drop a file/folder here)</span>
+                  </Label>
+                  {savedRemotes && savedRemotes.length > 0 && (
+                    <Select
+                      onValueChange={(name) => {
+                        const found = savedRemotes.find((r) => r.name === name);
+                        if (found) {
+                          const uri = constructUri(found);
+                          setSpec((s) => ({
+                            ...s,
+                            source: { ...s.source, uri, secret: found.secret_ref || s.source.secret },
+                          }));
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="h-7 w-48 text-xs">
+                        <SelectValue placeholder="Use saved remote…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {savedRemotes.map((r) => (
+                          <SelectItem key={`src-${r.name}`} value={r.name} className="text-xs">
+                            {r.name} ({r.scheme})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
                 <Input
                   id="job-source"
-                  placeholder="file:///path"
+                  placeholder="file:///path or s3://bucket"
                   value={spec.source.uri}
                   onChange={(e) => setSpec((s) => ({ ...s, source: { ...s.source, uri: e.target.value } }))}
                   required
@@ -288,7 +366,34 @@ export function NewJobSheet({
               </div>
 
               <div className="grid gap-1.5">
-                <Label htmlFor="job-dest">Destination URI</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="job-dest">Destination URI</Label>
+                  {savedRemotes && savedRemotes.length > 0 && (
+                    <Select
+                      onValueChange={(name) => {
+                        const found = savedRemotes.find((r) => r.name === name);
+                        if (found) {
+                          const uri = constructUri(found);
+                          setSpec((s) => ({
+                            ...s,
+                            dest: { ...s.dest, uri, secret: found.secret_ref || s.dest.secret },
+                          }));
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="h-7 w-48 text-xs">
+                        <SelectValue placeholder="Use saved remote…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {savedRemotes.map((r) => (
+                          <SelectItem key={`dst-${r.name}`} value={r.name} className="text-xs">
+                            {r.name} ({r.scheme})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
                 <Input
                   id="job-dest"
                   placeholder="s3://bucket/prefix?endpoint=..."
@@ -550,7 +655,7 @@ export function NewJobSheet({
 
           <SheetFooter className="border-t">
             <Button type="submit" disabled={!canSubmit}>
-              {mutation.isPending ? "Creating…" : "Create job"}
+              {mutation.isPending ? (isEditing ? "Saving…" : "Creating…") : isEditing ? "Save changes" : "Create job"}
             </Button>
           </SheetFooter>
         </form>

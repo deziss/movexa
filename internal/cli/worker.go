@@ -42,7 +42,7 @@ func runWorker(cmd *cobra.Command, g *Globals, concurrency int) error {
 	}
 	defer b.Close()
 
-	w := worker.New(engine.New(s), queue.New(s), b, worker.Config{Concurrency: concurrency})
+	w := worker.New(engine.New(s), queue.NewFromEnv(s), b, worker.Config{Concurrency: concurrency})
 	fmt.Fprintf(out, "worker started (concurrency: %d) — waiting for claimable runs, ctrl-C to stop\n", concurrency)
 	return w.Run(ctx)
 }

@@ -103,3 +103,36 @@ func (q *Queries) ListJobs(ctx context.Context, db DBTX) ([]Job, error) {
 	}
 	return items, nil
 }
+
+const updateJob = `-- name: UpdateJob :one
+UPDATE jobs
+SET name = $2, spec = $3, schedule = $4
+WHERE id = $1
+RETURNING id, name, spec, schedule, created_at, created_by
+`
+
+type UpdateJobParams struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	Spec     []byte    `json:"spec"`
+	Schedule *string   `json:"schedule"`
+}
+
+func (q *Queries) UpdateJob(ctx context.Context, db DBTX, arg UpdateJobParams) (Job, error) {
+	row := db.QueryRow(ctx, updateJob,
+		arg.ID,
+		arg.Name,
+		arg.Spec,
+		arg.Schedule,
+	)
+	var i Job
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Spec,
+		&i.Schedule,
+		&i.CreatedAt,
+		&i.CreatedBy,
+	)
+	return i, err
+}

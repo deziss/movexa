@@ -60,6 +60,10 @@ type Server struct {
 	// var name for this purpose.
 	apiToken string
 
+	// jwtSecret is used to verify JWT tokens if provided, fulfilling Phase 7
+	// OIDC/JWT Authentication requirements.
+	jwtSecret string
+
 	// bgCtx/bgCancel bound every background transfer/resume/repair
 	// goroutine's lifetime. Deliberately NOT the triggering HTTP request's
 	// own context: r.Context() is canceled the instant its handler returns,
@@ -91,6 +95,7 @@ func New(s *store.Store) *Server {
 		store:    s,
 		engine:   engine.New(s),
 		apiToken: os.Getenv("MOVEXA_API_TOKEN"),
+		jwtSecret: os.Getenv("MOVEXA_JWT_SECRET"),
 		bgCtx:    context.Background(),
 		metrics:  observ.New(),
 	}
