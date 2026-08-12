@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type DragEvent } from "react";
+import { useEffect, useState, type DragEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, Database, FolderInput, HardDrive, Settings2 } from "lucide-react";
@@ -120,6 +120,14 @@ export function NewJobSheet({
   // instead of dragging along a prior job's row ids/state.
   const [resetKey, setResetKey] = useState(0);
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (open) {
+      setSpec(initialSpec ?? { ...createDefaultJobSpec(), ...prefill });
+      setFormAdvanced(globalAdvanced);
+      setResetKey((k) => k + 1);
+    }
+  }, [open, initialSpec, globalAdvanced]);
 
   const { data: savedRemotes } = useQuery({
     queryKey: ["connector-configs"],
