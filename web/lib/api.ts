@@ -367,11 +367,21 @@ export function runJob(id: string, opts?: { detach?: boolean }): Promise<CreateR
   });
 }
 
+const ADJECTIVES = ["swift", "cosmic", "hyper", "nimble", "quantum", "stellar", "atomic", "turbo", "silent", "vertex"];
+const NOUNS = ["sync", "transfer", "backup", "pipeline", "job", "flow", "vault", "bridge", "mirror", "relay"];
+
+export function generateRandomJobName(): string {
+  const adj = ADJECTIVES[Math.floor(Math.random() * ADJECTIVES.length)];
+  const noun = NOUNS[Math.floor(Math.random() * NOUNS.length)];
+  const num = Math.floor(100 + Math.random() * 900);
+  return `${adj}-${noun}-${num}`;
+}
+
 /** Sensible defaults matching the example JobSpec in the API contract. */
 export function createDefaultJobSpec(): JobSpec {
   return {
     version: "1",
-    name: "",
+    name: generateRandomJobName(),
     source: { uri: "", secret: "" },
     dest: { uri: "", secret: "" },
     mode: "oneshot",

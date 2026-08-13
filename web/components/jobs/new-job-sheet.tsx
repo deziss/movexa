@@ -3,7 +3,7 @@
 import { useEffect, useState, type DragEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRight, Database, FolderInput, HardDrive, Settings2 } from "lucide-react";
+import { ArrowRight, Database, FolderInput, HardDrive, Settings2, Sparkles } from "lucide-react";
 
 import {
   Sheet,
@@ -28,6 +28,7 @@ import { SortableGlobList } from "@/components/jobs/sortable-glob-list";
 import {
   createDefaultJobSpec,
   createJob,
+  generateRandomJobName,
   listConnectorConfigs,
   updateJob,
   type ConnectorConfig,
@@ -298,7 +299,20 @@ export function NewJobSheet({
 
             <TabsContent value="basics" className="grid gap-4 py-3">
               <div className="grid gap-1.5">
-                <Label htmlFor="job-name">Name</Label>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="job-name">Name</Label>
+                  {!isEditing && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 text-xs text-muted-foreground hover:text-foreground"
+                      onClick={() => setSpec((s) => ({ ...s, name: generateRandomJobName() }))}
+                    >
+                      <Sparkles className="mr-1 size-3 text-amber-500" /> Randomize
+                    </Button>
+                  )}
+                </div>
                 <Input
                   id="job-name"
                   placeholder="photos-to-minio"
