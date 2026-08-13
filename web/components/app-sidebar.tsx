@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Boxes, Cpu, FileClock, FolderTree, ListChecks, Network, PlayCircle, Server, Sparkles } from "lucide-react";
+import { Boxes, Cpu, FileClock, FolderTree, LayoutDashboard, ListChecks, Network, PlayCircle, Server, Sparkles } from "lucide-react";
 
 import {
   Sidebar,
@@ -23,6 +23,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { useAdvancedMode } from "@/lib/advanced-mode";
 
 const NAV_ITEMS = [
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, match: (p: string) => p === "/dashboard" },
   { href: "/", label: "Jobs", icon: ListChecks, match: (p: string) => p === "/" },
   { href: "/runs", label: "Runs", icon: PlayCircle, match: (p: string) => p.startsWith("/runs") },
   { href: "/remotes", label: "Saved Remotes", icon: Server, match: (p: string) => p.startsWith("/remotes") },
@@ -39,12 +40,12 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
-        <div className="flex items-center gap-2 px-2 py-1.5">
+        <Link href="/dashboard" className="flex items-center gap-2 px-2 py-1.5 transition-opacity hover:opacity-80">
           <Boxes className="size-5 text-primary" />
           <span className="text-sm font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
             Movexa
           </span>
-        </div>
+        </Link>
       </SidebarHeader>
 
       <SidebarContent>
