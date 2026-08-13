@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Boxes, Cpu, FileClock, FolderTree, ListChecks, Network, PlayCircle, Sparkles } from "lucide-react";
+import { Boxes, Cpu, FileClock, FolderTree, ListChecks, Network, PlayCircle, Server, Sparkles } from "lucide-react";
 
 import {
   Sidebar,
@@ -25,6 +25,7 @@ import { useAdvancedMode } from "@/lib/advanced-mode";
 const NAV_ITEMS = [
   { href: "/", label: "Jobs", icon: ListChecks, match: (p: string) => p === "/" },
   { href: "/runs", label: "Runs", icon: PlayCircle, match: (p: string) => p.startsWith("/runs") },
+  { href: "/remotes", label: "Saved Remotes", icon: Server, match: (p: string) => p.startsWith("/remotes") },
   { href: "/endpoints", label: "Endpoints", icon: FolderTree, match: (p: string) => p.startsWith("/endpoints") },
   { href: "/connectors", label: "Connectors", icon: Network, match: (p: string) => p.startsWith("/connectors") },
   { href: "/advise", label: "AI Advisor", icon: Sparkles, match: (p: string) => p.startsWith("/advise") },
