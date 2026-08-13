@@ -93,6 +93,19 @@ func TestOpenScopesToPath(t *testing.T) {
 	}
 }
 
+func TestDiscoverSingleFile(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "single.txt")
+	mustWriteFile(t, filePath, "hello single file")
+
+	sess := openSession(t, filePath)
+	got := keysOf(t, sess, connector.DiscoverOpts{})
+	want := []string{"single.txt"}
+	if !equal(got, want) {
+		t.Fatalf("Discover on single file = %v, want %v", got, want)
+	}
+}
+
 func TestStatAndStringKeysUseForwardSlashes(t *testing.T) {
 	root := t.TempDir()
 	mustWriteFile(t, filepath.Join(root, "sub", "file.txt"), "content")

@@ -37,11 +37,18 @@ func New() *Connector { return &Connector{} }
 func (c *Connector) Scheme() connector.Scheme { return "file" }
 
 func (c *Connector) Open(_ context.Context, ep connector.Endpoint) (connector.Session, error) {
-	root := ep.Path
+	root := filepath.Clean(ep.Path)
 	if root == "" {
 		return nil, fmt.Errorf("local: endpoint has no path: %s", ep)
 	}
-	return &Session{root: filepath.Clean(root)}, nil
+	st, err := os.Lstat(root)
+	if err == nil && !st.IsDir() {
+		return &Session{
+			root:       filepath.Dir(root),
+			singleFile: filepath.Base(root),
+		}, nil
+	}
+	return &Session{root: root}, nil
 }
 
 func (c *Connector) Capabilities() connector.Caps {
@@ -57,7 +64,10 @@ func (c *Connector) Capabilities() connector.Caps {
 func init() { connector.Register(New()) }
 
 // Session is a live file:// session rooted at one local directory.
-type Session struct{ root string }
+type Session struct {
+	root       string
+	singleFile string
+}
 
 func (s *Session) Close() error { return nil }
 
@@ -77,6 +87,20 @@ func (s *Session) relKey(path string) (string, error) {
 
 func (s *Session) Discover(ctx context.Context, opts connector.DiscoverOpts) iter.Seq2[connector.Object, error] {
 	return func(yield func(connector.Object, error) bool) {
+		if s.singleFile != "" {
+			if opts.Prefix != "" && opts.Prefix != s.singleFile {
+				return
+			}
+			info, err := os.Lstat(s.fullPath(s.singleFile))
+			if err != nil {
+				if !os.IsNotExist(err) {
+					yield(connector.Object{}, err)
+				}
+				return
+			}
+			yield(objectFromInfo(s.singleFile, info), nil)
+			return
+		}
 		start := s.root
 		if opts.Prefix != "" {
 			start = s.fullPath(opts.Prefix)
