@@ -272,7 +272,10 @@ export function NewJobSheet({
             const normalizeUri = (uri: string) => {
               const u = uri.trim();
               if (!u.includes("://") && (u.startsWith("/") || u.startsWith("./") || u.startsWith("~"))) {
-                return `file://${u}`;
+                return `file://${u.startsWith("/") ? u : `/${u}`}`;
+              }
+              if (u.startsWith("file://") && !u.startsWith("file:///")) {
+                return u.replace("file://", "file:///");
               }
               return u;
             };

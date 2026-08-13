@@ -52,8 +52,14 @@ func applyDefaults(s *movexatypes.JobSpec) {
 	if s.Source.URI != "" && !strings.Contains(s.Source.URI, "://") && (strings.HasPrefix(s.Source.URI, "/") || strings.HasPrefix(s.Source.URI, "./") || strings.HasPrefix(s.Source.URI, "~")) {
 		s.Source.URI = "file://" + s.Source.URI
 	}
+	if strings.HasPrefix(s.Source.URI, "file://") && !strings.HasPrefix(s.Source.URI, "file:///") {
+		s.Source.URI = strings.Replace(s.Source.URI, "file://", "file:///", 1)
+	}
 	if s.Dest.URI != "" && !strings.Contains(s.Dest.URI, "://") && (strings.HasPrefix(s.Dest.URI, "/") || strings.HasPrefix(s.Dest.URI, "./") || strings.HasPrefix(s.Dest.URI, "~")) {
 		s.Dest.URI = "file://" + s.Dest.URI
+	}
+	if strings.HasPrefix(s.Dest.URI, "file://") && !strings.HasPrefix(s.Dest.URI, "file:///") {
+		s.Dest.URI = strings.Replace(s.Dest.URI, "file://", "file:///", 1)
 	}
 	if s.Mode == "" {
 		s.Mode = movexatypes.ModeOneshot

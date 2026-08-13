@@ -164,8 +164,14 @@ func DecodeJobSpec(j db.Job) (movexatypes.JobSpec, error) {
 	if spec.Source.URI != "" && !strings.Contains(spec.Source.URI, "://") && (strings.HasPrefix(spec.Source.URI, "/") || strings.HasPrefix(spec.Source.URI, "./") || strings.HasPrefix(spec.Source.URI, "~")) {
 		spec.Source.URI = "file://" + spec.Source.URI
 	}
+	if strings.HasPrefix(spec.Source.URI, "file://") && !strings.HasPrefix(spec.Source.URI, "file:///") {
+		spec.Source.URI = strings.Replace(spec.Source.URI, "file://", "file:///", 1)
+	}
 	if spec.Dest.URI != "" && !strings.Contains(spec.Dest.URI, "://") && (strings.HasPrefix(spec.Dest.URI, "/") || strings.HasPrefix(spec.Dest.URI, "./") || strings.HasPrefix(spec.Dest.URI, "~")) {
 		spec.Dest.URI = "file://" + spec.Dest.URI
+	}
+	if strings.HasPrefix(spec.Dest.URI, "file://") && !strings.HasPrefix(spec.Dest.URI, "file:///") {
+		spec.Dest.URI = strings.Replace(spec.Dest.URI, "file://", "file:///", 1)
 	}
 	return spec, nil
 }

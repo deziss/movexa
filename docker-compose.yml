@@ -128,6 +128,10 @@ services:
       context: .
       dockerfile: deploy/Dockerfile
     command: ["--addr", ":8080", "--workers", "4"]
+    user: "root"
+    volumes:
+      - /home:/home
+      - /tmp:/tmp
     depends_on:
       postgres: { condition: service_healthy }
       minio: { condition: service_healthy }
