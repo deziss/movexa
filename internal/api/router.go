@@ -27,7 +27,9 @@ func (s *Server) routes() http.Handler {
 	}
 
 	protected := func(h http.HandlerFunc) http.Handler { return withRobustness(s.Auth(h)) }
-	mutating := func(h http.HandlerFunc) http.Handler { return withRobustness(s.Auth(RequireRole(RoleOperator)(h).ServeHTTP)) }
+	mutating := func(h http.HandlerFunc) http.Handler {
+		return withRobustness(s.Auth(RequireRole(RoleOperator)(h).ServeHTTP))
+	}
 
 	mux.Handle("POST /api/v1/jobs", mutating(s.handleCreateJob))
 	mux.Handle("GET /api/v1/jobs", protected(s.handleListJobs))

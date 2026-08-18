@@ -27,7 +27,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	} else {
 		jobSpec, err = spec.Decode(body)
 	}
-	
+
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid job spec: %v", err)
 		return

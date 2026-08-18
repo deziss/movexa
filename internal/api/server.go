@@ -92,12 +92,12 @@ type Server struct {
 // closes it on shutdown) — Server never closes it.
 func New(s *store.Store) *Server {
 	srv := &Server{
-		store:    s,
-		engine:   engine.New(s),
-		apiToken: os.Getenv("MOVEXA_API_TOKEN"),
+		store:     s,
+		engine:    engine.New(s),
+		apiToken:  os.Getenv("MOVEXA_API_TOKEN"),
 		jwtSecret: os.Getenv("MOVEXA_JWT_SECRET"),
-		bgCtx:    context.Background(),
-		metrics:  observ.New(),
+		bgCtx:     context.Background(),
+		metrics:   observ.New(),
 	}
 	srv.router = srv.routes()
 	return srv
