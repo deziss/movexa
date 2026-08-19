@@ -18,7 +18,6 @@ import (
 	"io"
 	"iter"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -143,16 +142,14 @@ func (s *Session) Discover(ctx context.Context, opts connector.DiscoverOpts) ite
 }
 
 func (s *Session) Stat(ctx context.Context, key string) (connector.Object, error) {
-	parts := strings.Split(strings.TrimSuffix(key, ".sql"), "/")
-	if len(parts) != 2 {
-		return connector.Object{}, fmt.Errorf("postgres: invalid key format %q (expected schema/table.sql)", key)
+	schema, table, err := splitKey(key)
+	if err != nil {
+		return connector.Object{}, err
 	}
-	schema, table := parts[0], parts[1]
 
 	var totalBytes int64
 	query := `SELECT pg_total_relation_size(quote_ident($1) || '.' || quote_ident($2))`
-	err := s.pool.QueryRow(ctx, query, schema, table).Scan(&totalBytes)
-	if err != nil {
+	if err := s.pool.QueryRow(ctx, query, schema, table).Scan(&totalBytes); err != nil {
 		if err == pgx.ErrNoRows {
 			return connector.Object{}, fmt.Errorf("%w: %s", connector.ErrNotFound, key)
 		}
@@ -171,27 +168,23 @@ func (s *Session) Stat(ctx context.Context, key string) (connector.Object, error
 	}, nil
 }
 
+// NewReader streams table data via Postgres's native COPY protocol
+// (COPY ... TO STDOUT), not by shelling out to pg_dump. The two used to
+// diverge — the pg_dump branch produced this table's data as its own
+// dump format (or, when pg_dump wasn't on PATH, a fallback that produced
+// CSV) while Writer.Commit always executed whatever bytes it received as
+// raw SQL. CSV piped into a SQL executor is a syntax error, not data —
+// and pg_dump is absent from deploy/Dockerfile's distroless runtime image,
+// so the CSV-into-SQL-exec path was the one every real deployment actually
+// hit. COPY is now the ONLY path, on both read and write (see
+// NewWriter/Commit below), so the two sides speak one self-consistent
+// format instead of two incompatible ones.
 func (s *Session) NewReader(ctx context.Context, key string, _, _ int64) (io.ReadCloser, error) {
-	parts := strings.Split(strings.TrimSuffix(key, ".sql"), "/")
-	if len(parts) != 2 {
-		return nil, fmt.Errorf("postgres: invalid key format %q", key)
-	}
-	schema, table := parts[0], parts[1]
-
-	// If pg_dump binary is available on PATH, shell out for full schema+data dump
-	if _, err := exec.LookPath("pg_dump"); err == nil {
-		cmd := exec.CommandContext(ctx, "pg_dump", "--dbname="+s.connStr, "--schema="+schema, "--table="+schema+"."+table, "--data-only", "--inserts")
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return nil, fmt.Errorf("postgres: pg_dump stdout pipe: %w", err)
-		}
-		if err := cmd.Start(); err != nil {
-			return nil, fmt.Errorf("postgres: start pg_dump: %w", err)
-		}
-		return &cmdReadCloser{r: stdout, cmd: cmd}, nil
+	schema, table, err := splitKey(key)
+	if err != nil {
+		return nil, err
 	}
 
-	// Fallback to COPY (schema.table) TO STDOUT
 	copyQuery := fmt.Sprintf("COPY %s.%s TO STDOUT WITH (FORMAT CSV, HEADER)", pgx.Identifier{schema}.Sanitize(), pgx.Identifier{table}.Sanitize())
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
@@ -212,13 +205,13 @@ func (s *Session) NewReader(ctx context.Context, key string, _, _ int64) (io.Rea
 	return pr, nil
 }
 
-type cmdReadCloser struct {
-	r   io.Reader
-	cmd *exec.Cmd
+func splitKey(key string) (schema, table string, err error) {
+	parts := strings.Split(strings.TrimSuffix(key, ".sql"), "/")
+	if len(parts) != 2 {
+		return "", "", fmt.Errorf("postgres: invalid key format %q (expected schema/table.sql)", key)
+	}
+	return parts[0], parts[1], nil
 }
-
-func (c *cmdReadCloser) Read(p []byte) (int, error) { return c.r.Read(p) }
-func (c *cmdReadCloser) Close() error               { return c.cmd.Wait() }
 
 func (s *Session) NewWriter(ctx context.Context, key string, _, total int64, _ connector.Object) (connector.Writer, error) {
 	tmp, err := os.CreateTemp("", "movexa-postgres-*")
@@ -244,20 +237,30 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Commit loads the staged CSV via COPY ... FROM STDIN — the write side of
+// NewReader's COPY ... TO STDOUT, so both directions speak the same
+// format. The destination table must already exist (this has always been
+// a data-only transfer, matching the original pg_dump --data-only intent —
+// schema replication was never in scope, only the wire format was broken).
 func (w *Writer) Commit(ctx context.Context) (connector.Object, error) {
 	defer w.cleanup()
 	if _, err := w.tmp.Seek(0, io.SeekStart); err != nil {
 		return connector.Object{}, fmt.Errorf("postgres: rewind scratch file: %w", err)
 	}
-
-	// Exec psql or SQL statements against database
-	sqlContent, err := io.ReadAll(w.tmp)
+	schema, table, err := splitKey(w.key)
 	if err != nil {
-		return connector.Object{}, fmt.Errorf("postgres: read scratch sql: %w", err)
+		return connector.Object{}, err
 	}
 
-	if _, err := w.session.pool.Exec(ctx, string(sqlContent)); err != nil {
-		return connector.Object{}, fmt.Errorf("postgres: execute SQL restore for %s: %w", w.key, err)
+	conn, err := w.session.pool.Acquire(ctx)
+	if err != nil {
+		return connector.Object{}, fmt.Errorf("postgres: acquire conn for COPY: %w", err)
+	}
+	defer conn.Release()
+
+	copyQuery := fmt.Sprintf("COPY %s.%s FROM STDIN WITH (FORMAT CSV, HEADER)", pgx.Identifier{schema}.Sanitize(), pgx.Identifier{table}.Sanitize())
+	if _, err := conn.Conn().PgConn().CopyFrom(ctx, w.tmp, copyQuery); err != nil {
+		return connector.Object{}, fmt.Errorf("postgres: copy into %s: %w", w.key, err)
 	}
 
 	return w.session.Stat(ctx, w.key)
@@ -274,12 +277,11 @@ func (w *Writer) cleanup() {
 }
 
 func (s *Session) Delete(ctx context.Context, key string) error {
-	parts := strings.Split(strings.TrimSuffix(key, ".sql"), "/")
-	if len(parts) != 2 {
-		return fmt.Errorf("postgres: invalid key format %q", key)
+	schema, table, err := splitKey(key)
+	if err != nil {
+		return err
 	}
-	schema, table := parts[0], parts[1]
 	query := fmt.Sprintf("DROP TABLE IF EXISTS %s.%s CASCADE", pgx.Identifier{schema}.Sanitize(), pgx.Identifier{table}.Sanitize())
-	_, err := s.pool.Exec(ctx, query)
+	_, err = s.pool.Exec(ctx, query)
 	return err
 }
