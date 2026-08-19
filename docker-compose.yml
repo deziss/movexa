@@ -125,6 +125,21 @@ services:
       timeout: 3s
       retries: 10
 
+  # Phase 7 LDAP directory-auth test target, serving dc=movexa,dc=dev.
+  # osixia/openldap creates the base tree and admin DN but seeds no user
+  # entries, so the LDAP tests add the fixtures they need (see
+  # internal/auth's test helper) rather than relying on image-specific
+  # seeding env vars. Note bitnami/openldap is no longer published under a
+  # public tag, which is why this isn't the more commonly cited image.
+  openldap:
+    image: osixia/openldap:1.5.0
+    command: ["--copy-service"]
+    ports: ["3890:389"]
+    environment:
+      LDAP_ORGANISATION: Movexa
+      LDAP_DOMAIN: movexa.dev
+      LDAP_ADMIN_PASSWORD: adminpassword
+
   # Best-effort: NFS-in-Docker needs the host kernel's nfsd module and
   # usually --privileged, and this specific image defaults to NFSv4-only
   # unless the server's own config enables v3 — see connectors/nfs's
