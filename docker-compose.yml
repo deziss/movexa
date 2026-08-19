@@ -101,6 +101,30 @@ services:
     image: registry:2
     ports: ["5000:5000"]
 
+  # connectors/mongodb and connectors/redis test targets. Both connectors
+  # shipped with no dev service here at all, which is exactly why neither
+  # had a test that moved a byte — and why both carried silent-data-loss
+  # bugs (mongodb's Commit inserted nothing for any collection with more
+  # than one document). Ports are offset the same way postgres' 55432 is,
+  # to avoid colliding with a host-local mongod/redis-server.
+  mongodb:
+    image: mongo:8
+    ports: ["27018:27017"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+    ports: ["63790:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # Best-effort: NFS-in-Docker needs the host kernel's nfsd module and
   # usually --privileged, and this specific image defaults to NFSv4-only
   # unless the server's own config enables v3 — see connectors/nfs's

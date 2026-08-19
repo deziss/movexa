@@ -86,14 +86,49 @@ jobs:
           migrate -database "$DB_URL" -path internal/store/migrations up
           migrate -database "$DB_URL" -path internal/store/migrations down 1
           migrate -database "$DB_URL" -path internal/store/migrations up
+      - name: "start MinIO (services: block can't pass a command; run it directly)"
+        run: |
+          docker run -d --name minio -p 9000:9000 -p 9001:9001 \
+            -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=password123 \
+            minio/minio server /data --console-address ":9001"
+          for i in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/live && break || sleep 2; done
+          # connectors/s3's tests scope themselves to a unique prefix but do
+          # NOT create the bucket — they skip if it's unreachable, so the
+          # bucket has to exist up front or the whole suite silently no-ops.
+          docker run --rm --network host --entrypoint sh minio/mc -c \
+            "mc alias set ci http://localhost:9000 admin password123 && mc mb --ignore-existing ci/movexa-test"
       - name: unit tests (race)
         env:
+          # Both names, deliberately. The connector/store test helpers read
+          # MOVEXA_TEST_DB_URL; only test/e2e also falls back to
+          # MOVEXA_DB_URL. Setting just the latter (as this job used to) meant
+          # every real-backend test silently hit its unreachable local default
+          # and t.Skip'd — a green run that had executed none of them, which is
+          # how several silent-data-loss connector bugs reached main.
           MOVEXA_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
+          MOVEXA_TEST_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
+          MOVEXA_TEST_S3_ENDPOINT: http://localhost:9000
+          MOVEXA_TEST_S3_ACCESS_KEY: admin
+          MOVEXA_TEST_S3_SECRET_KEY: password123
         # -p 1: packages share one Postgres service container as a real
         # integration resource; see Taskfile.yml's `test` target for why
         # this must be serialized, not run with Go's default cross-package
         # parallelism.
         run: go test -p 1 -race -cover ./...
+      - name: "real-backend tests must actually run, not silently skip"
+        env:
+          MOVEXA_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
+          MOVEXA_TEST_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
+        # Guard for the failure mode above: assert the store suite really
+        # exercised Postgres instead of skipping. Without this, a future env
+        # rename silently empties the integration coverage again and CI stays
+        # green.
+        run: |
+          go test -count=1 -v -run TestJobRoundTrip ./internal/store/... | tee /tmp/store.log
+          if grep -q "no reachable test Postgres" /tmp/store.log; then
+            echo "::error::internal/store tests skipped — Postgres env not reaching the test helpers"
+            exit 1
+          fi
 
   e2e-tests:
     runs-on: ubuntu-latest

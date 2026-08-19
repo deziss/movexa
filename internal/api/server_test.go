@@ -28,7 +28,7 @@ func testServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
 	url := os.Getenv("MOVEXA_TEST_DB_URL")
 	if url == "" {
-		url = "postgres://movexa:movexa@localhost:55433/movexa_db?sslmode=disable"
+		url = "postgres://movexa:movexa@localhost:55432/movexa_db?sslmode=disable"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

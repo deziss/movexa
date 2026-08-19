@@ -23,7 +23,7 @@ import (
 // test and that package's own tests agree on where to look without extra
 // configuration.
 func s3TestConfig() (endpoint, bucket, accessKey, secretKey string) {
-	return envOr("MOVEXA_TEST_S3_ENDPOINT", "http://localhost:55900"),
+	return envOr("MOVEXA_TEST_S3_ENDPOINT", "http://localhost:9000"),
 		envOr("MOVEXA_TEST_S3_BUCKET", "movexa-test"),
 		envOr("MOVEXA_TEST_S3_ACCESS_KEY", "admin"),
 		envOr("MOVEXA_TEST_S3_SECRET_KEY", "password123")

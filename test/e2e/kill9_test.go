@@ -59,7 +59,7 @@ func testDBURL() string {
 	if u := os.Getenv("MOVEXA_TEST_DB_URL"); u != "" {
 		return u
 	}
-	return "postgres://movexa:movexa@localhost:55433/movexa_db?sslmode=disable"
+	return "postgres://movexa:movexa@localhost:55432/movexa_db?sslmode=disable"
 }
 
 func requireDB(t *testing.T, ctx context.Context, url string) {

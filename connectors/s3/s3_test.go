@@ -25,7 +25,7 @@ import (
 // this repo's documented local dev instance; every value is overridable via
 // env var for CI, mirroring internal/engine's MOVEXA_TEST_DB_URL convention.
 func testConfig() (endpoint, bucket, accessKey, secretKey string) {
-	return envOr("MOVEXA_TEST_S3_ENDPOINT", "http://localhost:55900"),
+	return envOr("MOVEXA_TEST_S3_ENDPOINT", "http://localhost:9000"),
 		envOr("MOVEXA_TEST_S3_BUCKET", "movexa-test"),
 		envOr("MOVEXA_TEST_S3_ACCESS_KEY", "admin"),
 		envOr("MOVEXA_TEST_S3_SECRET_KEY", "password123")
