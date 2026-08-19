@@ -111,11 +111,11 @@ Full flag reference: `movexa <command> --help`.
 | `docker://` | ✅ | stream — helper container mount over Docker Engine API (`github.com/moby/moby/client`) |
 | `pvc://` | ✅ | stream — helper pod mount over Kubernetes API (`k8s.io/client-go`) |
 | `qemu://` / `kvm://` | ✅ | stream, ranged read/write — QEMU/KVM disk image migration (.qcow2, .vmdk, .raw) |
-| `proxmox://` / `pve://` | ✅ | stream — Proxmox VE REST API VM drive & config migration |
-| `vmware://` / `vsphere://` | ✅ | stream, ranged read — VMware ESXi & vSphere datastore VM disk migration |
-| `postgres://` / `postgresql://` | ✅ | stream — PostgreSQL schema & table data migration (`pgx/v5`, `pg_dump` fallback) |
-| `mysql://` / `mariadb://` | ✅ | stream — MySQL table & schema data migration (`go-sql-driver/mysql`, `mysqldump` fallback) |
-| `mongodb://` / `mongodb+srv://` | ✅ | stream — MongoDB BSON document & collection migration (`mongo-driver/v2`) |
+| `proxmox://` | ✅ | stream — Proxmox VE REST API **VM config** migration. VM disk data is out of scope (needs `vzdump`); no `Deleter`. See docs/DEFERRED.md |
+| `vmware://` | ✅ code-complete | stream, ranged read — ESXi/vSphere datastore file migration over the datastore-browser HTTP endpoint. No `Deleter`; live verification against a real host (folder-index format, Range support) is an open gap — see docs/DEFERRED.md |
+| `postgres://` / `postgresql://` | ✅ | stream — PostgreSQL schema & table data migration via native `COPY` (`pgx/v5`) |
+| `mysql://` / `mariadb://` | ✅ | stream — MySQL table & schema data migration via CSV (`go-sql-driver/mysql`) |
+| `mongodb://` | ✅ | stream — MongoDB BSON document & collection migration (`mongo-driver/v2`). `mongodb+srv://` is not registered yet, so Atlas-style URIs do not resolve |
 | `redis://` / `rediss://` | ✅ | stream — Redis key-space & DUMP/RESTORE migration (`go-redis/v9`) |
 | `elasticsearch://` / `es://` | ✅ | stream — Elasticsearch & OpenSearch index document bulk migration |
 
