@@ -61,8 +61,10 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 - [x] Webhooks & Event Notifications (`internal/webhook` dispatcher delivering signed HMAC-SHA256 HTTP POST notifications for `run.started`, `run.completed`, `run.failed`, `run.cancelled`)
 - [x] High availability, multi-node distributed workers (`internal/worker` multi-host claim loop over `SKIP LOCKED` with heartbeat lease fencing)
 - [x] Temporal swap-in behind existing `Queue` interface (`internal/queue/temporal.go` TemporalQueue adapter over task queues & activity heartbeats)
-- [ ] LDAP / SAML / OIDC (behind the existing auth-stub seam)
-- [ ] Multi-tenant isolation
+- [x] OIDC (`internal/auth/oidc.go`) — JWKS-verified RS/PS/ES ID tokens with issuer/audience/expiry checks, bounded key-rotation refresh, and configurable group→role mapping. Neither OIDC nor LDAP can grant `admin`; see the package doc.
+- [x] LDAP (`internal/auth/ldap.go`) — bind-as-the-user directory auth with group→role mapping, exposed via `POST /api/v1/auth/login` minting a token the existing JWT path verifies
+- [ ] SAML — deliberately not attempted; the signature-validation path cannot be verified offline here, see `docs/DEFERRED.md`
+- [ ] Multi-tenant isolation — needs a `tenant_id` migration, `sqlc` regeneration, and query scoping across `internal/store`; see `docs/DEFERRED.md`
 
 ## Longer-term / exploratory
 
