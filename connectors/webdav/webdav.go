@@ -257,12 +257,17 @@ func (s *Session) NewReader(_ context.Context, key string, off, length int64) (i
 // comment's "Whole-item only" section for why: WebDAV PUT has no positional
 // write, so chunk workers writing sequentially still need somewhere to
 // accumulate bytes before the single PUT Commit issues.
-func (s *Session) NewWriter(_ context.Context, key string, _, total int64, _ connector.Object) (connector.Writer, error) {
+// The caller's `total` is deliberately ignored: it is the size the PLANNER
+// expected, and Commit must declare the size the PUT body actually has (see
+// Commit). Nothing else here needs a size up front — unlike connectors/local
+// and its siblings, this connector's staging file is a local scratch file
+// that grows as it is written, never a pre-sized destination file.
+func (s *Session) NewWriter(_ context.Context, key string, _, _ int64, _ connector.Object) (connector.Writer, error) {
 	tmp, err := os.CreateTemp("", "movexa-webdav-*")
 	if err != nil {
 		return nil, fmt.Errorf("webdav: create local scratch file for %s: %w", key, err)
 	}
-	return &Writer{client: s.client, tmp: tmp, dst: s.fullPath(key), total: total}, nil
+	return &Writer{client: s.client, tmp: tmp, dst: s.fullPath(key)}, nil
 }
 
 func (s *Session) Mkdir(_ context.Context, key string) error {
@@ -270,12 +275,12 @@ func (s *Session) Mkdir(_ context.Context, key string) error {
 }
 
 // Writer stages into a local temp file, then issues one PUT (via
-// WriteStreamWithLength) on Commit.
+// WriteStreamWithLength) on Commit. pos counts the bytes actually staged and
+// is the only size Commit may declare — see Commit.
 type Writer struct {
 	client *gowebdav.Client
 	tmp    *os.File
 	dst    string
-	total  int64
 	pos    int64
 }
 
@@ -294,11 +299,16 @@ func (w *Writer) Commit(ctx context.Context) (connector.Object, error) {
 			return connector.Object{}, fmt.Errorf("webdav: mkdir for %s: %w", w.dst, err)
 		}
 	}
-	size := w.total
-	if size <= 0 {
-		size = w.pos
-	}
-	if err := w.client.WriteStreamWithLength(w.dst, w.tmp, size, 0o644); err != nil {
+	// Declare the bytes actually staged, never the caller's expected total.
+	// gowebdav passes this straight through as http.Request.ContentLength,
+	// and net/http refuses to send a request whose declared length disagrees
+	// with the body it reads ("http: ContentLength=%d with Body length %d"),
+	// so declaring a stale planner-side total fails the item outright even
+	// though the correct bytes are sitting right here in the scratch file.
+	// The two ways they disagree in practice: a source connector whose
+	// reported Size isn't a byte count, and a source file that grew or shrank
+	// between plan-time Stat and the transfer.
+	if err := w.client.WriteStreamWithLength(w.dst, w.tmp, w.pos, 0o644); err != nil {
 		w.cleanup()
 		return connector.Object{}, fmt.Errorf("webdav: PUT %s: %w", w.dst, err)
 	}

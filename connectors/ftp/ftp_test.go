@@ -193,6 +193,82 @@ func TestPartialReaderSeesStagedNotYetCommittedBytes(t *testing.T) {
 	}
 }
 
+// TestNestedWriteCreatesMissingParents pins the plan.go contract that
+// directory entries never get their own PlanItem: for a source whose only
+// entry is a/b/c.txt, the destination connector itself has to create BOTH
+// a/ and a/b/. FTP's MKD creates one directory per call (RFC 959), so
+// NewWriter needs MkdirAll semantics — and must report a failure to create
+// them instead of discarding it and letting STOR fail later.
+func TestNestedWriteCreatesMissingParents(t *testing.T) {
+	sess := testSession(t)
+	ctx := context.Background()
+
+	content := []byte("nested")
+	w, err := sess.NewWriter(ctx, "a/b/c.txt", 0, int64(len(content)), connector.Object{})
+	if err != nil {
+		t.Fatalf("NewWriter(a/b/c.txt): %v", err)
+	}
+	if _, err := w.Write(content); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if _, err := w.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	stat, err := sess.Stat(ctx, "a/b/c.txt")
+	if err != nil {
+		t.Fatalf("Stat(a/b/c.txt): %v", err)
+	}
+	if stat.Size != int64(len(content)) {
+		t.Fatalf("Stat size = %d, want %d", stat.Size, len(content))
+	}
+}
+
+// TestMkdirOnExistingDirectorySucceeds covers the direction the old code got
+// backwards. vsftpd — docker-compose.yml's ftp service — answers MKD on an
+// EXISTING directory with `550 Create directory operation failed.`, and 550
+// is StatusFileUnavailable, i.e. exactly what the old isNotExist() matched,
+// so the benign case was the one that propagated an error. Mkdir must be
+// idempotent, and must be MkdirAll-shaped for a nested key.
+func TestMkdirOnExistingDirectorySucceeds(t *testing.T) {
+	sess := testSession(t)
+	ctx := context.Background()
+
+	for _, key := range []string{"dir", "dir", "x/y/z", "x/y/z"} {
+		if err := sess.Mkdir(ctx, key); err != nil {
+			t.Fatalf("Mkdir(%s) = %v, want nil (creating it and re-creating it must both succeed)", key, err)
+		}
+	}
+	obj, err := sess.Stat(ctx, "x/y/z")
+	if err != nil {
+		t.Fatalf("Stat(x/y/z): %v", err)
+	}
+	if obj.Kind != connector.KindDir {
+		t.Fatalf("Stat(x/y/z).Kind = %v, want dir", obj.Kind)
+	}
+}
+
+// TestMkdirOnBrokenConnectionDoesNotClaimSuccess covers the other direction:
+// a failure that is NOT a *textproto.Error at all (a closed/reset control
+// connection, an EOF, an i/o timeout) used to make the old
+// `if err != nil && !isNotExist(err) { return nil }` report success for a
+// directory it never created — the worst possible outcome, since the caller
+// then writes into a directory that does not exist.
+func TestMkdirOnBrokenConnectionDoesNotClaimSuccess(t *testing.T) {
+	root := fmt.Sprintf("%s-%d-%d", t.Name(), os.Getpid(), time.Now().UnixNano())
+	sess := dialSession(t, root)
+	ctx := context.Background()
+
+	// Tear the control connection down under it — the same shape as a server
+	// closing the connection or a network drop mid-run.
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := sess.Mkdir(ctx, "unreachable"); err == nil {
+		t.Fatal("Mkdir over a closed control connection returned nil, claiming to have created a directory that cannot exist")
+	}
+}
+
 func TestDeleteRemovesObject(t *testing.T) {
 	sess := testSession(t)
 	ctx := context.Background()

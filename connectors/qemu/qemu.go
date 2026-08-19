@@ -48,12 +48,21 @@ func (c *Connector) Scheme() connector.Scheme { return "qemu" }
 
 func (c *Connector) Capabilities() connector.Caps {
 	return connector.Caps{
-		RandomRead:    true, // Local disk images support ranged reads
-		RandomWrite:   true, // Positional writes supported for raw/qcow2
-		ServerCopy:    false,
-		Multipart:     false,
-		NativeHash:    connector.HashNone,
-		PreservePerms: true,
+		RandomRead:  true, // Local disk images support ranged reads
+		RandomWrite: true, // Positional writes supported for raw/qcow2
+		ServerCopy:  false,
+		Multipart:   false,
+		NativeHash:  connector.HashNone,
+		// PreservePerms is what pkg/connector's Caps doc calls "Mode/UID/GID
+		// are meaningful and round-trip", and none of that is true here:
+		// Discover/Stat report UID/GID as -1 ("unknown"), this connector
+		// implements no connector.Metadataer, and Commit renames a
+		// CreateTemp'd file into place without ever applying the source's
+		// Mode. Over-reporting a capability is the one direction
+		// docs/CONNECTOR_GUIDE.md calls out as actively dangerous, so this
+		// stays false until the Metadataer that connectors/local and
+		// connectors/sftp both implement exists here too.
+		PreservePerms: false,
 		Location:      connector.LocalityLocal,
 	}
 }
@@ -74,13 +83,26 @@ func (c *Connector) Open(ctx context.Context, ep connector.Endpoint) (connector.
 		return nil, fmt.Errorf("qemu: stat %s: %w", rootPath, err)
 	}
 
-	return &Session{root: rootPath, isDir: info.IsDir()}, nil
+	if !info.IsDir() {
+		// A single disk image, the other endpoint form this package
+		// documents. The session still has to be rooted at a DIRECTORY,
+		// because every method resolves a key against root: rooting it at
+		// the image itself made Discover yield a key ("vm1.qcow2") that no
+		// other method could then serve — Stat/NewReader/NewWriter each
+		// resolved it to <image>/vm1.qcow2 and failed with ENOTDIR, which
+		// os.IsNotExist doesn't match either. connectors/local's Open shows
+		// the same root-plus-singleFile shape.
+		return &Session{root: filepath.Dir(rootPath), singleFile: filepath.Base(rootPath)}, nil
+	}
+	return &Session{root: rootPath}, nil
 }
 
-// Session is an active qemu:// session over virtual disk image files.
+// Session is an active qemu:// session over virtual disk image files. root is
+// always a directory; singleFile is set (to a bare filename within root) only
+// for a single-disk-image endpoint, and is empty for a directory endpoint.
 type Session struct {
-	root  string
-	isDir bool
+	root       string
+	singleFile string
 }
 
 func (s *Session) Close() error { return nil }
@@ -94,14 +116,18 @@ func (s *Session) fullPath(key string) string {
 
 func (s *Session) Discover(ctx context.Context, opts connector.DiscoverOpts) iter.Seq2[connector.Object, error] {
 	return func(yield func(connector.Object, error) bool) {
-		if !s.isDir {
-			// Single file endpoint
-			obj, err := s.Stat(ctx, "")
+		if s.singleFile != "" {
+			// Single-image endpoint: the one key this session serves is the
+			// image's own filename, resolved against root like every other
+			// key (see Open) so Stat/NewReader/NewWriter can all serve it.
+			if opts.Prefix != "" && opts.Prefix != s.singleFile {
+				return
+			}
+			obj, err := s.Stat(ctx, s.singleFile)
 			if err != nil {
 				yield(connector.Object{}, err)
 				return
 			}
-			obj.Key = filepath.Base(s.root)
 			yield(obj, nil)
 			return
 		}
@@ -180,11 +206,15 @@ func (s *Session) Stat(ctx context.Context, key string) (connector.Object, error
 		return connector.Object{}, fmt.Errorf("qemu: stat %s: %w", key, err)
 	}
 
+	// No KindSymlink branch here, unlike Discover's (which reads WalkDir's
+	// lstat-based DirEntry): os.Stat above FOLLOWS symlinks, so it can never
+	// report one, and that is the right behavior for this connector — a
+	// symlinked disk image (how libvirt pools usually reference them) must
+	// report the size of the image NewReader will actually open, not the
+	// length of the link text.
 	kind := connector.KindFile
 	if info.IsDir() {
 		kind = connector.KindDir
-	} else if info.Mode()&os.ModeSymlink != 0 {
-		kind = connector.KindSymlink
 	}
 
 	meta := make(map[string]string)

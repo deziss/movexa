@@ -79,10 +79,19 @@
 // a since-removed QNAP NFS mount in /etc/fstab, and finally the NFSv3-
 // disabled nfsd itself) — enough real system changes for one connector's
 // test setup that the decision was made to stop there rather than keep
-// escalating. connectors/nfs/nfs_test.go exists and uses the same real-
-// server, skip-if-unreachable convention every other Phase 2 connector's
-// tests use; it has not actually been exercised against a live NFSv3
-// server. Do that before trusting this connector with real data.
+// escalating. connectors/nfs/nfs_test.go uses the same real-server,
+// skip-if-unreachable convention every other Phase 2 connector's tests use.
+//
+// That dead end has since been cleared: the whole suite has now run green
+// against a real Linux nfsd with NFSv3 enabled (rpcinfo reporting
+// `100003 3 tcp 2049`) over an `rw,no_root_squash` export, and it found
+// three real bugs that only a live server could show — an unsized staging
+// file (stale-tail corruption on a shorter retry), a single Mkdir where the
+// engine requires MkdirAll, and ownership/ReadMeta silently lost because
+// this library's Lookup returns the *Fattr itself as the os.FileInfo while
+// *Fattr.Sys() returns nil (see fattrOf). The tests still skip cleanly
+// where no NFSv3 server is reachable, which is the case in CI — see
+// docs/DEFERRED.md.
 package nfs
 
 import (
@@ -403,18 +412,40 @@ func (l *limitedReadCloser) Close() error               { return l.c.Close() }
 // pipe/goroutine bridge needed here. No O_TRUNC-equivalent: OpenFile writes
 // to an existing file in place rather than recreating it, which is exactly
 // the "don't destroy bytes a resumed attempt is trying to preserve"
-// property every other connector's staging file relies on.
+// property every other connector's staging file relies on — paired, as it
+// must be, with the explicit resize below.
 func (s *Session) NewWriter(_ context.Context, key string, off, total int64, _ connector.Object) (connector.Writer, error) {
 	dst := s.fullPath(key)
-	if dir := path.Dir(dst); dir != "." && dir != "/" {
-		if _, err := s.target.Mkdir(dir, 0o755); err != nil && !isAlreadyExists(err) {
-			return nil, fmt.Errorf("nfs: mkdir for %s: %w", key, err)
-		}
+	// MkdirAll semantics, not one Mkdir: the engine never plans a PlanItem
+	// for a directory entry — parent directories exist only because the
+	// destination connector creates them when the first file under them is
+	// written (see internal/engine/plan.go's diff doc comment, and
+	// connectors/local's NewWriter). A single MKDIR3 cannot create
+	// <root>/a/b when <root>/a is missing (the server answers NFS3ERR_NOENT
+	// for the parent lookup, which is not "already exists"), so an item like
+	// a/b/c.txt with nothing directly under a/ would fail outright.
+	if err := s.mkdirAll(path.Dir(dst)); err != nil {
+		return nil, fmt.Errorf("nfs: mkdir for %s: %w", key, err)
 	}
 	tmp := dst + partialSuffix
 	f, err := s.target.OpenFile(tmp, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("nfs: open staging file for %s: %w", key, err)
+	}
+	if total > 0 {
+		// The other half of the "no O_TRUNC" staging pattern, which every
+		// sibling pairs with an explicit resize (connectors/local's
+		// f.Truncate(total), connectors/sftp's, connectors/smb's). Without
+		// it a staging file left behind by a killed worker keeps its OLD,
+		// LONGER length: a retry that writes fewer bytes at offset 0 then
+		// commits a file whose tail is still the previous version's bytes,
+		// and Commit's own Lookup happily reports that stale length as the
+		// object size. Idempotent on resume, exactly like local's Truncate:
+		// re-resizing to the same total changes nothing.
+		if err := s.resize(tmp, total); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("nfs: preallocate %s to %d bytes: %w", key, total, err)
+		}
 	}
 	if off > 0 {
 		if _, err := f.Seek(off, io.SeekStart); err != nil {
@@ -433,11 +464,58 @@ func isAlreadyExists(err error) bool {
 }
 
 func (s *Session) Mkdir(_ context.Context, key string) error {
-	_, err := s.target.Mkdir(s.fullPath(key), 0o755)
-	if err != nil && isAlreadyExists(err) {
+	return s.mkdirAll(s.fullPath(key))
+}
+
+// mkdirAll creates dir and every missing ancestor of it, shallowest first —
+// go-nfs-client's Target has no MkdirAll, and NFSv3's MKDIR3 (like mkdir(2))
+// creates exactly ONE directory per call: it looks up dir's parent and fails
+// with NFS3ERR_NOENT if that parent doesn't exist yet. connectors/smb
+// (share.MkdirAll), connectors/sftp (client.MkdirAll), connectors/webdav
+// (client.MkdirAll) and connectors/local (os.MkdirAll) all provide these
+// semantics natively; this reimplements them over the one primitive this
+// library exposes. An existing component answers NFS3ERR_EXIST, which is not
+// an error here (concurrent chunk workers for different keys under one new
+// directory race to create it, and both must succeed).
+func (s *Session) mkdirAll(dir string) error {
+	for _, d := range ancestorDirs(dir) {
+		if _, err := s.target.Mkdir(d, 0o755); err != nil && !isAlreadyExists(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// ancestorDirs returns dir plus each of its ancestors below the export root,
+// shallowest first: "/a/b/c" -> ["/a", "/a/b", "/a/b/c"]. The export root
+// itself ("/", "." or "") yields nothing — it is the mount point, which
+// always exists.
+func ancestorDirs(dir string) []string {
+	dir = path.Clean(dir)
+	if dir == "" || dir == "." || dir == "/" {
 		return nil
 	}
-	return err
+	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
+	out := make([]string, 0, len(parts))
+	cur := ""
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		cur += "/" + p
+		out = append(out, cur)
+	}
+	return out
+}
+
+// resize sets p's length via NFSv3 SETATTR's size attribute — the wire
+// equivalent of truncate(2), and the only resize primitive this library
+// offers (*nfs.File has no Truncate, unlike *os.File, *sftp.File and
+// *smb2.File).
+func (s *Session) resize(p string, size int64) error {
+	return s.target.Setattr(p, nfsclient.Sattr3{
+		Size: nfsclient.SetSize{SetIt: true, Size: uint64(size)},
+	})
 }
 
 // Writer is the nfs Writer implementation. No RandomWriter/WriteAt — see
@@ -495,7 +573,7 @@ func (s *Session) ReadMeta(_ context.Context, key string) (map[string]string, er
 	if err != nil {
 		return nil, err
 	}
-	fattr, ok := fi.Sys().(*nfsclient.Fattr)
+	fattr, ok := fattrOf(fi)
 	if !ok {
 		return nil, fmt.Errorf("%w: no nfs.Fattr for %s", connector.ErrNotSupported, key)
 	}
@@ -532,6 +610,22 @@ func (s *Session) WriteMeta(_ context.Context, key string, m map[string]string) 
 	return s.target.Setattr(s.fullPath(key), sattr)
 }
 
+// fattrOf recovers the NFSv3 attribute struct behind an os.FileInfo this
+// library produced. Two different shapes have to be handled, and BOTH are
+// load-bearing: Target.Lookup returns the *nfsclient.Fattr ITSELF as the
+// os.FileInfo (and *Fattr.Sys() is hardcoded to return nil — see the
+// library's nfs.go), while *EntryPlus, what ReadDirPlus returns, keeps its
+// attributes in Sys(). Asserting only on Sys() therefore silently loses
+// ownership for every Lookup-based path — Stat, Commit and ReadMeta — which
+// is exactly what Caps.PreservePerms promises round-trips.
+func fattrOf(fi os.FileInfo) (*nfsclient.Fattr, bool) {
+	if fattr, ok := fi.(*nfsclient.Fattr); ok {
+		return fattr, true
+	}
+	fattr, ok := fi.Sys().(*nfsclient.Fattr)
+	return fattr, ok
+}
+
 func objectFromInfo(key string, fi os.FileInfo) connector.Object {
 	kind := connector.KindFile
 	if fi.IsDir() {
@@ -546,7 +640,7 @@ func objectFromInfo(key string, fi os.FileInfo) connector.Object {
 		UID:     -1,
 		GID:     -1,
 	}
-	if fattr, ok := fi.Sys().(*nfsclient.Fattr); ok {
+	if fattr, ok := fattrOf(fi); ok {
 		obj.UID = int(fattr.UID)
 		obj.GID = int(fattr.GID)
 	}
@@ -558,7 +652,7 @@ func objectFromEntry(key string, e *nfsclient.EntryPlus) connector.Object {
 	if e.IsDir() {
 		kind = connector.KindDir
 	}
-	return connector.Object{
+	obj := connector.Object{
 		Key:     key,
 		Kind:    kind,
 		Size:    e.Size(),
@@ -567,4 +661,9 @@ func objectFromEntry(key string, e *nfsclient.EntryPlus) connector.Object {
 		UID:     -1,
 		GID:     -1,
 	}
+	if fattr, ok := fattrOf(e); ok {
+		obj.UID = int(fattr.UID)
+		obj.GID = int(fattr.GID)
+	}
+	return obj
 }

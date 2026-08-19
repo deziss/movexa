@@ -382,8 +382,18 @@ func (l *limitedReadCloser) Close() error               { return l.c.Close() }
 func (s *Session) NewWriter(_ context.Context, key string, off, total int64, _ connector.Object) (connector.Writer, error) {
 	dst := s.fullPath(key)
 	s.mu.Lock()
-	if dir := path.Dir(dst); dir != "." && dir != "/" {
-		_ = s.conn.MakeDir(dir) // idempotent-enough: a pre-existing dir errors, which we deliberately ignore here.
+	// MkdirAll semantics, and the error must not be dropped. The engine never
+	// plans a PlanItem for a directory entry — parent directories exist only
+	// because the destination connector creates them when the first file
+	// under them is written (see internal/engine/plan.go's diff doc comment,
+	// and connectors/local's NewWriter). FTP's MKD creates exactly one
+	// directory per call (RFC 959 has no MkdirAll), so an item like
+	// a/b/c.txt with nothing directly under a/ used to fail its MKD, get
+	// that error discarded, fail its STOR, and only surface much later out
+	// of Commit as an unexplained `ftp: STOR ...`.
+	if err := s.mkdirAll(path.Dir(dst)); err != nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("ftp: mkdir for %s: %w", key, err)
 	}
 	tmp := dst + partialSuffix
 
@@ -406,14 +416,74 @@ func (s *Session) NewWriter(_ context.Context, key string, off, total int64, _ c
 func (s *Session) Mkdir(_ context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := s.conn.MakeDir(s.fullPath(key))
-	if err != nil && !isNotExist(err) {
-		// MakeDir on an already-existing directory errors on most servers;
-		// treat anything that isn't itself a "not found"-shaped error as
-		// the "already exists, fine" case rather than propagating it.
+	return s.mkdirAll(s.fullPath(key))
+}
+
+// mkdirAll creates dir and every missing ancestor of it, shallowest first.
+// FTP's MKD creates exactly ONE directory per call (RFC 959), so this is the
+// only way to get the MkdirAll semantics connectors/local (os.MkdirAll),
+// connectors/sftp, connectors/smb and connectors/webdav all have natively.
+// Callers must already hold s.mu — like findEntry, this never locks itself
+// (it calls findEntry, which would deadlock against a self-locking version).
+func (s *Session) mkdirAll(dir string) error {
+	for _, d := range ancestorDirs(dir) {
+		if err := s.mkdirOne(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mkdirOne issues one MKD and then decides what its failure meant — by
+// asking the server whether dir is a directory NOW, never by reading the
+// response code. FTP response codes cannot distinguish the benign case:
+// vsftpd (docker-compose.yml's ftp service) answers MKD with an identical
+// `550 Create directory operation failed.` BOTH for a directory that
+// already exists and for one whose parent is missing — verified against the
+// dev container, not assumed — and ProFTPD's `550 <dir>: File exists` is the
+// same code. The old code went wrong in both directions at once: 550 is
+// StatusFileUnavailable, so the already-exists case (the one its own comment
+// said it tolerated) propagated as an error, while a broken control
+// connection — an EOF or i/o timeout, which is not a *textproto.Error at all
+// — returned nil having created nothing.
+func (s *Session) mkdirOne(dir string) error {
+	err := s.conn.MakeDir(dir)
+	if err == nil {
+		return nil
+	}
+	if s.isDir(dir) {
+		// Already there: either pre-existing, or another worker won the race.
 		return nil
 	}
 	return err
+}
+
+// isDir reports whether dir exists as a directory. Callers must already hold
+// s.mu (see findEntry).
+func (s *Session) isDir(dir string) bool {
+	e, err := s.findEntry(dir)
+	return err == nil && e.Type == goftp.EntryTypeFolder
+}
+
+// ancestorDirs returns dir plus each of its ancestors below the session's
+// login root, shallowest first: "/a/b/c" -> ["/a", "/a/b", "/a/b/c"]. The
+// root itself ("/", "." or "") yields nothing — it always exists.
+func ancestorDirs(dir string) []string {
+	dir = path.Clean(dir)
+	if dir == "" || dir == "." || dir == "/" {
+		return nil
+	}
+	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
+	out := make([]string, 0, len(parts))
+	cur := ""
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		cur += "/" + p
+		out = append(out, cur)
+	}
+	return out
 }
 
 // Writer is the ftp Writer implementation — see NewWriter's doc comment for

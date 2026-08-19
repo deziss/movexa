@@ -127,6 +127,66 @@ func TestRangedReadReturnsRequestedWindow(t *testing.T) {
 	}
 }
 
+// TestCommitIgnoresDeclaredTotalThatDisagreesWithStagedBytes is the
+// regression test for Commit declaring the caller's expected `total` as the
+// PUT's Content-Length instead of the bytes actually staged. gowebdav passes
+// that number through as http.Request.ContentLength, and net/http refuses to
+// send a request whose declared length disagrees with the body it reads, so
+// the item used to fail outright — with the correct bytes already sitting in
+// the local scratch file. Both directions of disagreement are real: a source
+// connector reporting a non-byte Size, and a source file that grew or shrank
+// between plan-time Stat and the transfer.
+func TestCommitIgnoresDeclaredTotalThatDisagreesWithStagedBytes(t *testing.T) {
+	sess := testSession(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		name     string
+		key      string
+		declared int64 // what the planner claimed, i.e. NewWriter's `total`.
+		content  []byte
+	}{
+		{name: "declared larger than written", key: "over.bin", declared: 1 << 20, content: []byte("only twenty-eight bytes here")},
+		{name: "declared smaller than written", key: "under.bin", declared: 3, content: bytes.Repeat([]byte("z"), 4096)},
+		{name: "declared zero, real bytes written", key: "zero.bin", declared: 0, content: []byte("unknown size up front")},
+		{name: "declared nonzero, nothing written", key: "empty.bin", declared: 512, content: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w, err := sess.NewWriter(ctx, tc.key, 0, tc.declared, connector.Object{})
+			if err != nil {
+				t.Fatalf("NewWriter: %v", err)
+			}
+			if len(tc.content) > 0 {
+				if _, err := w.Write(tc.content); err != nil {
+					t.Fatalf("Write: %v", err)
+				}
+			}
+			obj, err := w.Commit(ctx)
+			if err != nil {
+				t.Fatalf("Commit with declared total %d over %d staged bytes: %v", tc.declared, len(tc.content), err)
+			}
+			if obj.Size != int64(len(tc.content)) {
+				t.Fatalf("committed object size = %d, want %d (the bytes actually staged)", obj.Size, len(tc.content))
+			}
+
+			r, err := sess.NewReader(ctx, tc.key, 0, 0)
+			if err != nil {
+				t.Fatalf("NewReader: %v", err)
+			}
+			defer r.Close()
+			got, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatalf("read all: %v", err)
+			}
+			if !bytes.Equal(got, tc.content) {
+				t.Fatalf("round-tripped %d bytes, want the %d staged bytes", len(got), len(tc.content))
+			}
+		})
+	}
+}
+
 func TestDeleteRemovesObject(t *testing.T) {
 	sess := testSession(t)
 	ctx := context.Background()

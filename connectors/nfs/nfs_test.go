@@ -163,6 +163,115 @@ func TestStagedBytesInvisibleBeforeCommit(t *testing.T) {
 	}
 }
 
+// TestShorterRetryOverStaleLongerPartialLeavesNoStaleTail is the regression
+// test for the staging file never being sized: NewWriter deliberately does
+// not truncate (a resumed attempt's already-written bytes must survive), so
+// it MUST resize to the caller's total instead, exactly like
+// connectors/local's f.Truncate(total). Without that, a killed worker's
+// longer partial keeps its old length and a shorter retry commits a file
+// whose tail is still the PREVIOUS version's bytes — with Commit returning
+// nil and Stat reporting the stale, longer size.
+func TestShorterRetryOverStaleLongerPartialLeavesNoStaleTail(t *testing.T) {
+	sess := testSession(t)
+	ctx := context.Background()
+
+	// Run 1: stage a long object, then vanish without Commit or Abort —
+	// the `.movexa-partial` staging file is left behind on the server,
+	// exactly as a kill -9'd worker leaves it.
+	stale := bytes.Repeat([]byte("A"), 64<<10)
+	w1, err := sess.NewWriter(ctx, "resized.bin", 0, int64(len(stale)), connector.Object{})
+	if err != nil {
+		t.Fatalf("NewWriter (run 1): %v", err)
+	}
+	if _, err := w1.Write(stale); err != nil {
+		t.Fatalf("Write (run 1): %v", err)
+	}
+
+	// Run 2: the same key is now a much shorter object upstream. The retry
+	// re-opens the same staging file, writes the new (shorter) content at
+	// offset 0, and commits.
+	fresh := bytes.Repeat([]byte("B"), 1<<10)
+	w2, err := sess.NewWriter(ctx, "resized.bin", 0, int64(len(fresh)), connector.Object{})
+	if err != nil {
+		t.Fatalf("NewWriter (run 2): %v", err)
+	}
+	if _, err := w2.Write(fresh); err != nil {
+		t.Fatalf("Write (run 2): %v", err)
+	}
+	obj, err := w2.Commit(ctx)
+	if err != nil {
+		t.Fatalf("Commit (run 2): %v", err)
+	}
+	if obj.Size != int64(len(fresh)) {
+		t.Fatalf("committed object size = %d, want %d (stale tail from the longer run 1 survived)", obj.Size, len(fresh))
+	}
+
+	stat, err := sess.Stat(ctx, "resized.bin")
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if stat.Size != int64(len(fresh)) {
+		t.Fatalf("Stat size = %d, want %d", stat.Size, len(fresh))
+	}
+
+	r, err := sess.NewReader(ctx, "resized.bin", 0, 0)
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	defer r.Close()
+	got, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read all: %v", err)
+	}
+	if !bytes.Equal(got, fresh) {
+		t.Fatalf("committed content = %d bytes (first stale byte at %d), want exactly the %d fresh bytes",
+			len(got), bytes.IndexByte(got, 'A'), len(fresh))
+	}
+}
+
+// TestNestedWriteCreatesMissingParents pins the plan.go contract that
+// directory entries never get their own PlanItem: for a source whose only
+// entry is a/b/c.txt, the destination connector itself has to create BOTH
+// a/ and a/b/. One MKDIR3 can't (NFS3ERR_NOENT on the missing parent), so
+// NewWriter needs MkdirAll semantics.
+func TestNestedWriteCreatesMissingParents(t *testing.T) {
+	sess := testSession(t)
+	ctx := context.Background()
+
+	content := []byte("nested")
+	w, err := sess.NewWriter(ctx, "a/b/c.txt", 0, int64(len(content)), connector.Object{})
+	if err != nil {
+		t.Fatalf("NewWriter(a/b/c.txt): %v", err)
+	}
+	if _, err := w.Write(content); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if _, err := w.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	stat, err := sess.Stat(ctx, "a/b/c.txt")
+	if err != nil {
+		t.Fatalf("Stat(a/b/c.txt): %v", err)
+	}
+	if stat.Size != int64(len(content)) {
+		t.Fatalf("Stat size = %d, want %d", stat.Size, len(content))
+	}
+
+	// Mkdir must be MkdirAll-shaped too, and idempotent over an existing tree.
+	if err := sess.Mkdir(ctx, "x/y/z"); err != nil {
+		t.Fatalf("Mkdir(x/y/z): %v", err)
+	}
+	if err := sess.Mkdir(ctx, "x/y/z"); err != nil {
+		t.Fatalf("Mkdir(x/y/z) again = %v, want nil (already-exists is not an error)", err)
+	}
+	if obj, err := sess.Stat(ctx, "x/y/z"); err != nil {
+		t.Fatalf("Stat(x/y/z): %v", err)
+	} else if obj.Kind != connector.KindDir {
+		t.Fatalf("Stat(x/y/z).Kind = %v, want dir", obj.Kind)
+	}
+}
+
 func TestDeleteRemovesObject(t *testing.T) {
 	sess := testSession(t)
 	ctx := context.Background()
@@ -248,5 +357,22 @@ func TestReadWriteMetaRoundTrip(t *testing.T) {
 	}
 	if got["mode"] != "600" {
 		t.Fatalf("ReadMeta mode = %q, want %q", got["mode"], "600")
+	}
+	if got["uid"] == "" || got["gid"] == "" {
+		t.Fatalf("ReadMeta = %v, want uid and gid too (Caps.PreservePerms claims they round-trip)", got)
+	}
+
+	// The same NFSv3 attributes must reach Object.UID/GID, not the -1
+	// "unknown" placeholder — Stat goes through Lookup, which returns the
+	// *nfs.Fattr as the os.FileInfo rather than exposing it via Sys().
+	stat, err := sess.Stat(ctx, "perms.bin")
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if stat.UID < 0 || stat.GID < 0 {
+		t.Fatalf("Stat reported UID=%d GID=%d, want real ids from the server's Fattr", stat.UID, stat.GID)
+	}
+	if stat.Mode != 0o600 {
+		t.Fatalf("Stat Mode = %o, want 600", stat.Mode)
 	}
 }
