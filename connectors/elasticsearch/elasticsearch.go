@@ -244,10 +244,95 @@ func (s *Session) Stat(ctx context.Context, key string) (connector.Object, error
 	}, nil
 }
 
+// esSearchResponse covers both the initial /_search?scroll=... response and
+// every subsequent /_search/scroll response — same shape.
+type esSearchResponse struct {
+	ScrollID string `json:"_scroll_id"`
+	Hits     struct {
+		Hits []struct {
+			ID     string          `json:"_id"`
+			Source json.RawMessage `json:"_source"`
+		} `json:"hits"`
+	} `json:"hits"`
+}
+
+// NewReader streams every document in index as valid NDJSON bulk-request
+// pairs (an action line, then the document line) directly usable as the
+// body of a POST .../_bulk — not a raw /_search response, which is a
+// completely different JSON shape ({"hits":{"hits":[...]}}) that the
+// _bulk endpoint can't parse as actions at all. It follows the scroll API
+// (_scroll_id) to read the WHOLE index, not just the first size=1000 hits
+// the previous version silently stopped at.
+//
+// Each action line carries only _id, never _index: this side doesn't know
+// what index the destination will write to (that's the writer's key, a
+// genuinely separate thing — see Writer.Commit's URL), and previously
+// hardcoding the SOURCE's own index name into every action would have
+// silently sent documents to the wrong index whenever source and
+// destination index names differ, which migrating into a renamed index is
+// a completely ordinary thing to want.
 func (s *Session) NewReader(ctx context.Context, key string, _, _ int64) (io.ReadCloser, error) {
 	index := strings.TrimSuffix(key, ".ndjson")
-	url := fmt.Sprintf("%s/%s/_search?scroll=1m&size=1000", s.baseURL, index)
 
+	pr, pw := io.Pipe()
+	go func() {
+		var scrollID string
+		defer func() {
+			if scrollID != "" {
+				_ = s.clearScroll(context.Background(), scrollID) // best-effort; scroll contexts expire on their own anyway.
+			}
+		}()
+
+		first := true
+		for {
+			var resp *http.Response
+			var err error
+			if first {
+				resp, err = s.doGet(ctx, fmt.Sprintf("%s/%s/_search?scroll=1m&size=1000", s.baseURL, index))
+				first = false
+			} else {
+				resp, err = s.doScroll(ctx, scrollID)
+			}
+			if err != nil {
+				_ = pw.CloseWithError(fmt.Errorf("elasticsearch: search %s: %w", index, err))
+				return
+			}
+
+			var parsed esSearchResponse
+			decErr := json.NewDecoder(resp.Body).Decode(&parsed)
+			resp.Body.Close()
+			if decErr != nil {
+				_ = pw.CloseWithError(fmt.Errorf("elasticsearch: decode search response for %s: %w", index, decErr))
+				return
+			}
+			scrollID = parsed.ScrollID
+			if len(parsed.Hits.Hits) == 0 {
+				break
+			}
+
+			for _, hit := range parsed.Hits.Hits {
+				action, err := json.Marshal(map[string]any{"index": map[string]string{"_id": hit.ID}})
+				if err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				if _, err := pw.Write(append(action, '\n')); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				if _, err := pw.Write(append(append([]byte{}, hit.Source...), '\n')); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+			}
+		}
+		_ = pw.Close()
+	}()
+
+	return pr, nil
+}
+
+func (s *Session) doGet(ctx context.Context, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -255,21 +340,43 @@ func (s *Session) NewReader(ctx context.Context, key string, _, _ int64) (io.Rea
 	if s.user != "" || s.pass != "" {
 		req.SetBasicAuth(s.user, s.pass)
 	}
+	return s.client.Do(req)
+}
 
+func (s *Session) doScroll(ctx context.Context, scrollID string) (*http.Response, error) {
+	body, err := json.Marshal(map[string]string{"scroll": "1m", "scroll_id": scrollID})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", s.baseURL+"/_search/scroll", strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if s.user != "" || s.pass != "" {
+		req.SetBasicAuth(s.user, s.pass)
+	}
+	return s.client.Do(req)
+}
+
+func (s *Session) clearScroll(ctx context.Context, scrollID string) error {
+	body, err := json.Marshal(map[string]string{"scroll_id": scrollID})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "DELETE", s.baseURL+"/_search/scroll", strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if s.user != "" || s.pass != "" {
+		req.SetBasicAuth(s.user, s.pass)
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("elasticsearch: search %s: %w", index, err)
+		return err
 	}
-
-	pr, pw := io.Pipe()
-	go func() {
-		defer resp.Body.Close()
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		_, _ = pw.Write(bodyBytes)
-		_ = pw.Close()
-	}()
-
-	return pr, nil
+	return resp.Body.Close()
 }
 
 func (s *Session) NewWriter(ctx context.Context, key string, _, total int64, _ connector.Object) (connector.Writer, error) {
@@ -292,6 +399,18 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return w.tmp.Write(p)
 }
 
+// Commit POSTs the staged NDJSON (action/document pairs — see NewReader's
+// doc comment) to this index's own _bulk endpoint, so the per-action _id
+// each action line carries lands in THIS index regardless of what index
+// the source read from.
+//
+// Elasticsearch's _bulk endpoint returns HTTP 200 even when individual
+// items within the batch failed — success/failure is only visible in the
+// response body's top-level "errors" flag and each item's own status.
+// Previously the response body was read and discarded entirely, so a
+// partially-failed bulk write (a mapping conflict on one document, a
+// version conflict, ...) looked identical to full success. This now
+// actually checks it.
 func (w *Writer) Commit(ctx context.Context) (connector.Object, error) {
 	defer w.cleanup()
 	index := strings.TrimSuffix(w.key, ".ndjson")
@@ -315,6 +434,23 @@ func (w *Writer) Commit(ctx context.Context) (connector.Object, error) {
 		return connector.Object{}, fmt.Errorf("elasticsearch: bulk index into %s: %w", index, err)
 	}
 	defer resp.Body.Close()
+
+	var result struct {
+		Errors bool `json:"errors"`
+		Items  []map[string]struct {
+			Status int `json:"status"`
+			Error  any `json:"error,omitempty"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return connector.Object{}, fmt.Errorf("elasticsearch: decode bulk response for %s: %w", index, err)
+	}
+	if resp.StatusCode >= 400 {
+		return connector.Object{}, fmt.Errorf("elasticsearch: bulk index into %s: HTTP %d", index, resp.StatusCode)
+	}
+	if result.Errors {
+		return connector.Object{}, fmt.Errorf("elasticsearch: bulk index into %s: one or more items failed (response had \"errors\":true)", index)
+	}
 
 	return w.session.Stat(ctx, w.key)
 }
