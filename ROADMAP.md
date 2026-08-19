@@ -42,7 +42,7 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 ## Phase 5 — Virtualization
 
 - [x] QEMU / KVM connector (`qemu://`) — disk image format inspection (.qcow2, .vmdk, .raw, .vhd), ranged reads & positional writes, unit-tested
-- [x] Proxmox VE connector (`proxmox://`) — PVE REST API integration, VM drive & config discovery, TLS & token secret auth, unit-tested
+- [x] Proxmox VE connector (`proxmox://`) — PVE REST API integration, VM config discovery & migration, TLS & token secret auth, unit-tested. VM disk data migration is out of scope — see `docs/DEFERRED.md`.
 - [x] VMware / vSphere connector (`vmware://`) — vSphere REST datastore API integration, .vmdk / .ovf VM disk migration, unit-tested
 
 ## Phase 6 — Databases
