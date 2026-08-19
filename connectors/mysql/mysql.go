@@ -14,11 +14,11 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"fmt"
 	"io"
 	"iter"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -26,6 +26,16 @@ import (
 
 	"github.com/deziss/movexa/pkg/connector"
 )
+
+// mysqlNullMarker represents SQL NULL in the CSV wire format NewReader/
+// Commit speak to each other — the same convention mysqldump/LOAD DATA
+// INFILE use, chosen for the same reason: CSV has no native NULL
+// representation, and this is the established one rather than a new
+// invention. Like mysqldump's own convention, a text field whose actual
+// value is the literal two characters `\N` is ambiguous with NULL — a
+// known, pre-existing limitation of this representation, not something
+// this fix introduces.
+const mysqlNullMarker = `\N`
 
 // Connector is the mysql:// connector.
 type Connector struct{}
@@ -189,46 +199,70 @@ func (s *Session) Stat(ctx context.Context, key string) (connector.Object, error
 	}, nil
 }
 
+// NewReader streams every row of table as CSV (header row of column names,
+// then one record per row, NULL represented as mysqlNullMarker) — not by
+// shelling out to mysqldump. The previous mysqldump-absent fallback here
+// fetched the row set but never actually iterated it: it wrote two comment
+// lines and closed the pipe, silently transferring zero rows regardless of
+// how much data the table held, every time mysqldump wasn't on PATH (which
+// deploy/Dockerfile's distroless runtime image never has). CSV is now the
+// only format, in both directions — see Writer.Commit below, which
+// consumes exactly what this produces.
 func (s *Session) NewReader(ctx context.Context, key string, _, _ int64) (io.ReadCloser, error) {
 	table := strings.TrimSuffix(key, ".sql")
 
-	if _, err := exec.LookPath("mysqldump"); err == nil {
-		cmd := exec.CommandContext(ctx, "mysqldump", "--no-create-db", s.dbName, table)
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return nil, fmt.Errorf("mysql: mysqldump stdout pipe: %w", err)
-		}
-		if err := cmd.Start(); err != nil {
-			return nil, fmt.Errorf("mysql: start mysqldump: %w", err)
-		}
-		return &cmdReadCloser{r: stdout, cmd: cmd}, nil
-	}
-
-	// Fallback to SELECT * FROM <table>
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf("SELECT * FROM `%s`", table))
 	if err != nil {
 		return nil, fmt.Errorf("mysql: select * from %s: %w", table, err)
+	}
+	cols, err := rows.Columns()
+	if err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("mysql: columns for %s: %w", table, err)
 	}
 
 	pr, pw := io.Pipe()
 	go func() {
 		defer rows.Close()
-		cols, _ := rows.Columns()
-		pw.Write([]byte("-- Table dump for " + table + "\n"))
-		pw.Write([]byte("-- Columns: " + strings.Join(cols, ", ") + "\n"))
-		_ = pw.Close()
+		cw := csv.NewWriter(pw)
+		if err := cw.Write(cols); err != nil {
+			_ = pw.CloseWithError(fmt.Errorf("mysql: write CSV header for %s: %w", table, err))
+			return
+		}
+
+		vals := make([]sql.RawBytes, len(cols))
+		scanArgs := make([]any, len(cols))
+		for i := range vals {
+			scanArgs[i] = &vals[i]
+		}
+		record := make([]string, len(cols))
+		for rows.Next() {
+			if err := rows.Scan(scanArgs...); err != nil {
+				_ = pw.CloseWithError(fmt.Errorf("mysql: scan row from %s: %w", table, err))
+				return
+			}
+			for i, v := range vals {
+				if v == nil {
+					record[i] = mysqlNullMarker
+				} else {
+					record[i] = string(v) // copies out of RawBytes before the next Scan/Next reuses it.
+				}
+			}
+			if err := cw.Write(record); err != nil {
+				_ = pw.CloseWithError(fmt.Errorf("mysql: write CSV row for %s: %w", table, err))
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = pw.CloseWithError(fmt.Errorf("mysql: row iteration for %s: %w", table, err))
+			return
+		}
+		cw.Flush()
+		_ = pw.CloseWithError(cw.Error())
 	}()
 
 	return pr, nil
 }
-
-type cmdReadCloser struct {
-	r   io.Reader
-	cmd *exec.Cmd
-}
-
-func (c *cmdReadCloser) Read(p []byte) (int, error) { return c.r.Read(p) }
-func (c *cmdReadCloser) Close() error               { return c.cmd.Wait() }
 
 func (s *Session) NewWriter(ctx context.Context, key string, _, total int64, _ connector.Object) (connector.Writer, error) {
 	tmp, err := os.CreateTemp("", "movexa-mysql-*")
@@ -254,19 +288,62 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Commit parses the staged CSV (header + rows, mysqlNullMarker for NULL —
+// exactly what NewReader produces) and inserts each row via a prepared
+// INSERT. The destination table must already exist — this has always been
+// a data-only transfer (matching the original mysqldump --no-create-db
+// intent), only the wire format was broken. One row per Exec rather than a
+// batched multi-row INSERT: correctness over throughput for this fix — see
+// this package's doc comment if batching is worth adding later.
 func (w *Writer) Commit(ctx context.Context) (connector.Object, error) {
 	defer w.cleanup()
 	if _, err := w.tmp.Seek(0, io.SeekStart); err != nil {
 		return connector.Object{}, fmt.Errorf("mysql: rewind scratch file: %w", err)
 	}
+	table := strings.TrimSuffix(w.key, ".sql")
 
-	sqlContent, err := io.ReadAll(w.tmp)
+	cr := csv.NewReader(w.tmp)
+	header, err := cr.Read()
+	if err == io.EOF {
+		return w.session.Stat(ctx, w.key) // empty table: no header, nothing to insert.
+	}
 	if err != nil {
-		return connector.Object{}, fmt.Errorf("mysql: read scratch sql: %w", err)
+		return connector.Object{}, fmt.Errorf("mysql: read CSV header for %s: %w", w.key, err)
 	}
 
-	if _, err := w.session.db.ExecContext(ctx, string(sqlContent)); err != nil {
-		return connector.Object{}, fmt.Errorf("mysql: execute SQL restore for %s: %w", w.key, err)
+	placeholders := make([]string, len(header))
+	quotedCols := make([]string, len(header))
+	for i, col := range header {
+		placeholders[i] = "?"
+		quotedCols[i] = "`" + col + "`"
+	}
+	insertSQL := fmt.Sprintf("INSERT INTO `%s` (%s) VALUES (%s)", table, strings.Join(quotedCols, ", "), strings.Join(placeholders, ", "))
+
+	stmt, err := w.session.db.PrepareContext(ctx, insertSQL)
+	if err != nil {
+		return connector.Object{}, fmt.Errorf("mysql: prepare insert for %s: %w", w.key, err)
+	}
+	defer stmt.Close()
+
+	for {
+		record, err := cr.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return connector.Object{}, fmt.Errorf("mysql: read CSV row for %s: %w", w.key, err)
+		}
+		args := make([]any, len(record))
+		for i, v := range record {
+			if v == mysqlNullMarker {
+				args[i] = nil
+			} else {
+				args[i] = v
+			}
+		}
+		if _, err := stmt.ExecContext(ctx, args...); err != nil {
+			return connector.Object{}, fmt.Errorf("mysql: insert row into %s: %w", w.key, err)
+		}
 	}
 
 	return w.session.Stat(ctx, w.key)
