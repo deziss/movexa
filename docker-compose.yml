@@ -116,6 +116,21 @@ services:
       timeout: 3s
       retries: 10
 
+  # connectors/mysql had no dev service either, so its tests could only ever
+  # run against a hand-started container. Port offset like postgres' 55432
+  # to avoid colliding with a host-local mysqld.
+  mysql:
+    image: mysql:9
+    ports: ["33061:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: test
+      MYSQL_DATABASE: testdb
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ptest"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
   redis:
     image: redis:8-alpine
     ports: ["63790:6379"]

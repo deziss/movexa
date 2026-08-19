@@ -22,7 +22,7 @@ import (
 func testSession(t *testing.T) connector.Session {
 	t.Helper()
 	host := envOr("MOVEXA_SMB_HOST", "localhost")
-	port := envOr("MOVEXA_SMB_PORT", "55445")
+	port := envOr("MOVEXA_SMB_PORT", "445")
 	user := envOr("MOVEXA_SMB_USER", "backup")
 
 	// Namespaced by pid+time so repeated test runs never collide with a

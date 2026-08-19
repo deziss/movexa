@@ -21,7 +21,7 @@ import (
 // reachable — same pattern every other connector's tests use.
 func testSession(t *testing.T) connector.Session {
 	t.Helper()
-	host := envOr("MOVEXA_WEBDAV_HOST", "localhost:56065")
+	host := envOr("MOVEXA_WEBDAV_HOST", "localhost:6065")
 	root := fmt.Sprintf("%s-%d-%d", t.Name(), os.Getpid(), time.Now().UnixNano())
 
 	c := webdavconn.NewHTTP()

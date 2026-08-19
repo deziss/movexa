@@ -20,7 +20,7 @@ import (
 // docker-compose.yml's sshd service).
 func sftpDialAddr() string {
 	host := envOrDefault("MOVEXA_SFTP_HOST", "localhost")
-	port := envOrDefault("MOVEXA_SFTP_PORT", "55922")
+	port := envOrDefault("MOVEXA_SFTP_PORT", "2222")
 	return net.JoinHostPort(host, port)
 }
 

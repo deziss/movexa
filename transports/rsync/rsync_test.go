@@ -71,7 +71,7 @@ func openLocalSession(t *testing.T, root string) connector.Session {
 func openKeyAuthSFTPSession(t *testing.T, root string) connector.Session {
 	t.Helper()
 	host := envOr("MOVEXA_SFTP_HOST", "localhost")
-	port := envOr("MOVEXA_SFTP_PORT", "55922")
+	port := envOr("MOVEXA_SFTP_PORT", "2222")
 	user := envOr("MOVEXA_SFTP_USER", "backup")
 	keyPath := os.Getenv("MOVEXA_TEST_SFTP_PRIVATE_KEY_FILE")
 	if keyPath == "" {

@@ -21,11 +21,12 @@ func testSession(t *testing.T) connector.Session {
 	// password on top, so credentials have to be embedded directly in
 	// Host ("user:pass@host:port") the same way connectors/mysql's own
 	// buildDSN expects — Params["user"]/["password"] are not read at all.
-	host := envOr("MOVEXA_TEST_PG_HOST", "test:test@127.0.0.1:55434")
+	host := envOr("MOVEXA_TEST_PG_HOST", "movexa:movexa@127.0.0.1:55432")
+	db := envOr("MOVEXA_TEST_PG_DB", "movexa_db")
 	c := New()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sess, err := c.Open(ctx, connector.Endpoint{Scheme: "postgres", Host: host, Path: "testdb"})
+	sess, err := c.Open(ctx, connector.Endpoint{Scheme: "postgres", Host: host, Path: db})
 	if err != nil {
 		t.Skipf("no reachable test Postgres at %s: %v", host, err)
 	}

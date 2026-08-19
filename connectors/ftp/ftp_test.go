@@ -36,7 +36,7 @@ func testSession(t *testing.T) connector.Session {
 func dialSession(t *testing.T, root string) connector.Session {
 	t.Helper()
 	host := envOr("MOVEXA_FTP_HOST", "localhost")
-	port := envOr("MOVEXA_FTP_PORT", "52121")
+	port := envOr("MOVEXA_FTP_PORT", "21")
 
 	c := ftpconn.NewFTP()
 	ep := connector.Endpoint{

@@ -27,7 +27,7 @@ import (
 func testSession(t *testing.T) (connector.Session, string) {
 	t.Helper()
 	host := envOr("MOVEXA_SFTP_HOST", "localhost")
-	port := envOr("MOVEXA_SFTP_PORT", "55922")
+	port := envOr("MOVEXA_SFTP_PORT", "2222")
 	user := envOr("MOVEXA_SFTP_USER", "backup")
 	os.Setenv("MOVEXA_SFTP_KNOWN_HOSTS_TOFU", "true")
 	os.Setenv("MOVEXA_SFTP_KNOWN_HOSTS", filepath.Join(t.TempDir(), "known_hosts"))
