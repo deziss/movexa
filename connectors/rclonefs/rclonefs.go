@@ -47,6 +47,19 @@
 // this backend's problem to garbage-collect, same as any other connector's
 // Abort).
 //
+// The other half of that bridge is just as load-bearing: once Put returns,
+// the goroutine closes the pipe's READER half with the Put error. rclone
+// leaves the reader it was handed to its caller (see fs/types.go's Put doc
+// comment — no backend closes `in`), and several backends fail before
+// consuming a single byte (azureblob's Update refusing an archive-tier
+// blob or failing to prepare an upload, drive's Put returning any
+// non-not-found error from its NewObject pre-check). With the read half
+// left open, the very next Write would block forever inside
+// io.Pipe.Write — nothing would ever drain the pipe again, and cancelling
+// the run's context does not unblock a pipe write — so the transfer would
+// hang instead of reporting the provider's real error. Closing the reader
+// with that error instead makes the next Write (and Commit) return it.
+//
 // # Capabilities this adapter can honestly claim
 //
 // RandomRead is true (fs.RangeOption maps directly to Movexa's
@@ -152,12 +165,34 @@ func (s *Session) Close() error { return nil } // rclone fs.Fs has no explicit c
 // Discover lists lazily via rclone's fs/walk.ListR, which itself paginates
 // underneath whatever native listing API the backend has — a goroutine
 // feeds entries onto a channel so the iterator can stop the underlying walk
-// (via ctx cancellation) as soon as the consumer stops ranging, same
-// contract every other connector's Discover already honors.
+// (via ctx cancellation and the done channel) as soon as the consumer stops
+// ranging, same contract every other connector's Discover already honors.
+//
+// opts.Recursive is honored the same way connectors/s3 (a "/" Delimiter, so
+// common prefixes come back as synthetic directories) and connectors/local
+// (a one-level, non-descending walk) honor it — `movexa ls
+// azureblob://container` without --recursive must not walk the whole
+// container. On this adapter that's expressed in walk.ListR's own terms:
+//
+//   - maxLevel -1 recurses indefinitely (rclone uses the backend's native
+//     recursive ListR); maxLevel 1 is rclone's documented bounded-recursion
+//     form, which routes through fs/walk's plain Walk and lists exactly the
+//     one directory named by opts.Prefix.
+//   - ListObjects drops directory entries, which is right for a recursive
+//     transfer listing (in a flat cloud namespace every directory is implied
+//     by some object's key). At one level deep the directory entries ARE the
+//     information a caller asked for — they're the delimiter-derived common
+//     prefixes connectors/s3 reports as KindDir — so the non-recursive form
+//     asks for ListAll and reports them as KindDir.
 func (s *Session) Discover(ctx context.Context, opts connector.DiscoverOpts) iter.Seq2[connector.Object, error] {
 	return func(yield func(connector.Object, error) bool) {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+
+		maxLevel, listType := -1, walk.ListObjects
+		if !opts.Recursive {
+			maxLevel, listType = 1, walk.ListAll
+		}
 
 		type result struct {
 			obj connector.Object
@@ -168,21 +203,29 @@ func (s *Session) Discover(ctx context.Context, opts connector.DiscoverOpts) ite
 
 		go func() {
 			defer close(results)
-			err := walk.ListR(ctx, s.fs, opts.Prefix, false, -1, walk.ListObjects, func(entries fs.DirEntries) error {
+			err := walk.ListR(ctx, s.fs, opts.Prefix, false, maxLevel, listType, func(entries fs.DirEntries) error {
 				for _, entry := range entries {
-					obj, ok := entry.(fs.Object)
+					obj, ok := objectFromEntry(entry)
 					if !ok {
-						continue // directories surface implicitly via object key prefixes in a flat cloud namespace.
+						continue
 					}
 					select {
-					case results <- result{obj: objectFromFsObject(obj)}:
+					case results <- result{obj: obj}:
 					case <-done:
-						return context.Canceled
+						// walk.ErrorSkipDir rather than context.Canceled: the
+						// bounded (non-recursive) path above runs inside
+						// fs/walk's Walk, which logs every OTHER callback
+						// error at ERROR level — a consumer breaking out of
+						// `movexa ls | head` is not a listing failure and must
+						// not print one. On the recursive path this just
+						// propagates back out of the backend's own ListR and
+						// is swallowed below, exactly like context.Canceled.
+						return walk.ErrorSkipDir
 					}
 				}
 				return nil
 			})
-			if err != nil && !errors.Is(err, context.Canceled) {
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, walk.ErrorSkipDir) {
 				select {
 				case results <- result{err: err}:
 				case <-done:
@@ -199,16 +242,22 @@ func (s *Session) Discover(ctx context.Context, opts connector.DiscoverOpts) ite
 				return
 			}
 		}
+	}
+}
 
-		if !opts.Recursive {
-			// walk.ListR always recurses; a non-recursive Discover only ever
-			// asked this connector for one level deep in practice (the engine's
-			// own callers pass Recursive:true for real transfers) — this
-			// adapter still only ever gets used with Recursive:true today, so
-			// filtering isn't implemented; revisit if a non-recursive caller
-			// appears.
-			_ = opts.Recursive
-		}
+// objectFromEntry maps one rclone directory entry onto Movexa's Object.
+// Directory entries only reach here on the non-recursive path (walk.ListAll
+// above); anything that is neither an object nor a directory is skipped
+// rather than reported as an error, since rclone's DirEntry is an open
+// interface.
+func objectFromEntry(entry fs.DirEntry) (connector.Object, bool) {
+	switch e := entry.(type) {
+	case fs.Object:
+		return objectFromFsObject(e), true
+	case fs.Directory:
+		return connector.Object{Key: e.Remote(), Kind: connector.KindDir, UID: -1, GID: -1}, true
+	default:
+		return connector.Object{}, false
 	}
 }
 
@@ -232,8 +281,18 @@ func (s *Session) Stat(ctx context.Context, key string) (connector.Object, error
 
 // NewReader opens a ranged read via fs.RangeOption, which every target
 // backend implements as a real HTTP Range request — no whole-object
-// download-then-slice. off<=0 && length<=0 means "whole object", matching
-// every other connector's NewReader convention.
+// download-then-slice. The three off/length forms are exactly the ones
+// connectors/local and connectors/s3 implement:
+//
+//	off<=0, length<=0 -> whole object (no Range at all)
+//	off>0,  length<=0 -> from off to EOF
+//	length>0          -> [off, off+length)
+//
+// The middle form maps onto fs.RangeOption{Start: off, End: -1}, which is
+// rclone's own documented spelling of "to the end" (fs/open_options.go) and
+// renders as "bytes=<off>-". Computing End as off+length-1 for that form
+// would build an inverted range ("bytes=100-99") and every HTTP-backed
+// target here — gcs, drive, dropbox, onedrive — answers that with a 416.
 func (s *Session) NewReader(ctx context.Context, key string, off, length int64) (io.ReadCloser, error) {
 	obj, err := s.fs.NewObject(ctx, key)
 	if err != nil {
@@ -242,10 +301,17 @@ func (s *Session) NewReader(ctx context.Context, key string, off, length int64) 
 		}
 		return nil, err
 	}
-	if off <= 0 && length <= 0 {
-		return obj.Open(ctx)
+	if off < 0 {
+		off = 0 // a negative offset is "from the start", never a suffix range.
 	}
-	return obj.Open(ctx, &fs.RangeOption{Start: off, End: off + length - 1})
+	switch {
+	case off == 0 && length <= 0:
+		return obj.Open(ctx)
+	case length <= 0:
+		return obj.Open(ctx, &fs.RangeOption{Start: off, End: -1})
+	default:
+		return obj.Open(ctx, &fs.RangeOption{Start: off, End: off + length - 1})
+	}
 }
 
 // NewWriter starts the Put-via-io.Pipe bridge described in the package doc
@@ -254,7 +320,7 @@ func (s *Session) NewReader(ctx context.Context, key string, off, length int64) 
 // reject an unknown size — same tradeoff rclone itself has.
 func (s *Session) NewWriter(ctx context.Context, key string, _, total int64, o connector.Object) (connector.Writer, error) {
 	pr, pw := io.Pipe()
-	w := &Writer{pw: pw, done: make(chan struct{})}
+	w := &Writer{key: key, pw: pw, done: make(chan struct{})}
 
 	modTime := o.ModTime
 	if modTime.IsZero() {
@@ -265,6 +331,19 @@ func (s *Session) NewWriter(ctx context.Context, key string, _, total int64, o c
 	go func() {
 		defer close(w.done)
 		w.result, w.err = s.fs.Put(ctx, pr, src)
+		// Close the READ half — rclone never does, the caller owns it (see
+		// the package doc comment). Closing it WITH the Put error is what
+		// makes a Put that failed without reading anything (a 403 out of
+		// azureblob's Update, drive's NewObject pre-check) surface as an
+		// error from the next Write instead of wedging that Write inside
+		// io.Pipe.Write forever. On the success path Put has already read to
+		// EOF (Commit closed the write half to get there), so this is just
+		// releasing the pipe.
+		if w.err != nil {
+			_ = pr.CloseWithError(fmt.Errorf("rclonefs: put %s: %w", key, w.err))
+			return
+		}
+		_ = pr.Close()
 	}()
 
 	return w, nil
@@ -276,7 +355,14 @@ func (s *Session) Mkdir(ctx context.Context, key string) error {
 
 // Writer bridges Movexa's Write-then-Commit shape onto rclone's
 // Put(ctx, io.Reader, ObjectInfo) — see the package doc comment.
+//
+// result and err are written by the NewWriter goroutine and read only after
+// <-done, so the channel close is what publishes them; Write deliberately
+// reads neither, it lets io.Pipe carry the Put error back instead (the
+// goroutine hands that error to pr.CloseWithError, and io.Pipe hands it to
+// every subsequent — or currently blocked — Write under its own lock).
 type Writer struct {
+	key    string
 	pw     *io.PipeWriter
 	done   chan struct{}
 	result fs.Object
@@ -291,7 +377,7 @@ func (w *Writer) Commit(context.Context) (connector.Object, error) {
 	}
 	<-w.done
 	if w.err != nil {
-		return connector.Object{}, fmt.Errorf("rclonefs: put: %w", w.err)
+		return connector.Object{}, fmt.Errorf("rclonefs: put %s: %w", w.key, w.err)
 	}
 	return objectFromFsObject(w.result), nil
 }
