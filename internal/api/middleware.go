@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -15,6 +16,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"golang.org/x/time/rate"
+
+	"github.com/deziss/movexa/internal/auth"
 )
 
 // Principal is the authenticated identity Auth attaches to a request's
@@ -38,8 +41,27 @@ func PrincipalFromContext(ctx context.Context) Principal {
 	return p
 }
 
-// Auth checks `Authorization: Bearer <token>` against the server's
-// configured MOVEXA_API_TOKEN or a valid JWT.
+// Auth checks `Authorization: Bearer <token>` against, in order of cost,
+// the three credential kinds this server accepts:
+//
+//  1. MOVEXA_API_TOKEN — a static shared secret, constant-time compared.
+//     The local break-glass credential, and the only one that yields the
+//     "admin" role (see RequireRole below, and internal/auth's package doc
+//     comment on why no external identity provider may grant it).
+//  2. An HMAC JWT signed with MOVEXA_JWT_SECRET. Movexa's own tokens: the
+//     dev stack's hand-rolled ones and the ones POST /api/v1/auth/login
+//     mints after a successful LDAP bind.
+//  3. An asymmetrically-signed OIDC ID token from the configured issuer,
+//     verified against its JWKS (internal/auth.OIDCVerifier).
+//
+// Path 2 and path 3 are strictly separate verifiers with disjoint algorithm
+// allow-lists, never one keyfunc that picks a key by looking at the token's
+// own `alg` header. Merging them would reintroduce the algorithm-confusion
+// attack: an attacker takes the issuer's public key out of the (public) JWKS,
+// signs a token of their choosing with HS256 using those bytes as the secret,
+// and a merged verifier hands back that same key and validates it. So the
+// HMAC branch below accepts *only* HMAC, and the OIDC branch accepts only
+// RS/PS/ES — and rejects `alg: none` explicitly on top of that.
 func (s *Server) Auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const prefix = "Bearer "
@@ -49,7 +71,7 @@ func (s *Server) Auth(next http.HandlerFunc) http.Handler {
 			if tokenQuery != "" {
 				got = prefix + tokenQuery
 			} else {
-				if s.apiToken == "" && s.jwtSecret == "" {
+				if s.apiToken == "" && s.jwtSecret == "" && s.oidc == nil {
 					writeError(w, http.StatusUnauthorized, "server has no auth configured; refusing protected requests")
 					return
 				}
@@ -67,7 +89,12 @@ func (s *Server) Auth(next http.HandlerFunc) http.Handler {
 			return
 		}
 
-		// 2. Check JWT
+		// 2. Check a locally-minted HMAC JWT. The signing-method assertion
+		// here is load-bearing in both directions: it keeps an RS256 token
+		// from being verified with the shared secret as a public key, and —
+		// more importantly — keeps this branch from ever being handed an
+		// asymmetric key at all. An OIDC token falls through this branch with
+		// an error and is picked up by branch 3.
 		if s.jwtSecret != "" {
 			parsed, err := jwt.Parse(token, func(t *jwt.Token) (interface{}, error) {
 				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -97,11 +124,51 @@ func (s *Server) Auth(next http.HandlerFunc) http.Handler {
 			}
 		}
 
+		// 3. Check an OIDC ID token against the configured issuer's JWKS.
+		// Last because it is the only branch that can touch the network (on a
+		// cold or rotated key cache), so a request presenting one of the two
+		// cheap credentials never pays for it.
+		if s.oidc != nil {
+			identity, err := s.oidc.Verify(r.Context(), token)
+			switch {
+			case err == nil:
+				principal := Principal{Sub: identity.Subject, Roles: identity.Roles}
+				ctx := context.WithValue(r.Context(), principalContextKey, principal)
+				next(w, r.WithContext(ctx))
+				return
+			case errors.Is(err, auth.ErrUnavailable):
+				// A 401 here would send an operator hunting a credential bug
+				// when the real fault is that their IdP (or the network path
+				// to it) is down. The token may well be perfectly valid, so
+				// 503 is the honest answer.
+				log.Printf("api: OIDC verification could not be completed for issuer %s: %v", s.oidc.Issuer(), err)
+				writeError(w, http.StatusServiceUnavailable, "identity provider unavailable")
+				return
+			default:
+				// Logged, not returned: the detail ("wrong audience", "no such
+				// kid") is useful to the operator and an oracle to everyone
+				// else. The caller gets the same flat 401 as every other
+				// failure below.
+				log.Printf("api: OIDC token rejected: %v", err)
+			}
+		}
+
 		writeError(w, http.StatusUnauthorized, "invalid bearer token")
 	})
 }
 
-// RequireRole returns middleware asserting the request's Principal holds role.
+// RequireRole returns middleware asserting the request's Principal holds
+// role.
+//
+// Note the "admin" clause below: it is not one role among many, it satisfies
+// *every* role check. That makes it a wildcard, and a wildcard is only safe
+// while the set of things that can produce it stays small and local — here,
+// exactly one thing does: a successful MOVEXA_API_TOKEN compare in Auth.
+// Neither identity provider added in Phase 7 can mint it (internal/auth's
+// ParseRoleMap rejects a mapping targeting it, and applyRoleMap filters it
+// out regardless), because a directory group or IdP claim named "admin" would
+// otherwise turn "can create a group in the corporate IdP" into "controls
+// every mutating Movexa route".
 func RequireRole(role string) func(http.HandlerFunc) http.Handler {
 	return func(next http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -232,6 +299,57 @@ func RateLimit(next http.Handler) http.Handler {
 		limiter := getVisitor(ip)
 		if !limiter.Allow() {
 			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// limiterSet is a per-IP token-bucket registry. Unlike the package-level
+// visitors map above it is owned by a Server instance, so two Servers in one
+// process (and two tests in one test binary) do not share a budget.
+type limiterSet struct {
+	mu    sync.Mutex
+	limit rate.Limit
+	burst int
+	byIP  map[string]*rate.Limiter
+}
+
+func newLimiterSet(limit rate.Limit, burst int) *limiterSet {
+	return &limiterSet{limit: limit, burst: burst, byIP: map[string]*rate.Limiter{}}
+}
+
+func (l *limiterSet) allow(ip string) bool {
+	l.mu.Lock()
+	limiter, ok := l.byIP[ip]
+	if !ok {
+		limiter = rate.NewLimiter(l.limit, l.burst)
+		l.byIP[ip] = limiter
+	}
+	l.mu.Unlock()
+	return limiter.Allow()
+}
+
+// Login rate limit. The general RateLimit above allows 100 rps, which is a
+// comfortable budget for an online password-spray *and* for the one
+// unauthenticated route that does real work per request (an LDAP bind plus an
+// audit-log INSERT). Two per second with a burst of five is generous for a
+// human logging in and useless for a spray.
+const (
+	loginRateLimit = rate.Limit(2)
+	loginRateBurst = 5
+)
+
+// RateLimitLogin enforces the login-specific per-IP rate limit. Layered on
+// top of RateLimit rather than replacing it.
+func (s *Server) RateLimitLogin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
+		}
+		if !s.loginLimiter.allow(ip) {
+			writeError(w, http.StatusTooManyRequests, "too many login attempts")
 			return
 		}
 		next.ServeHTTP(w, r)

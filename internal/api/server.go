@@ -39,6 +39,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/deziss/movexa/internal/auth"
 	"github.com/deziss/movexa/internal/engine"
 	"github.com/deziss/movexa/internal/observ"
 	"github.com/deziss/movexa/internal/store"
@@ -60,9 +61,33 @@ type Server struct {
 	// var name for this purpose.
 	apiToken string
 
-	// jwtSecret is used to verify JWT tokens if provided, fulfilling Phase 7
-	// OIDC/JWT Authentication requirements.
+	// jwtSecret verifies the HMAC JWTs Movexa mints itself — the dev stack's
+	// hand-rolled tokens (docker-compose sets MOVEXA_JWT_SECRET) and the ones
+	// handleLogin issues after an LDAP bind. Never shared with an external
+	// IdP: no IdP will accept a symmetric secret, which is precisely why the
+	// oidc field below exists.
 	jwtSecret string
+
+	// oidc verifies asymmetrically-signed (RS256/ES256) ID tokens from a real
+	// identity provider against its published JWKS. nil when OIDC is not
+	// configured, or configured unusably — see configureIdentityProviders in
+	// handlers_auth.go, which fails closed rather than degrading.
+	oidc *auth.OIDCVerifier
+
+	// ldap authenticates username/password pairs for POST /api/v1/auth/login
+	// and resolves directory groups into roles. nil when not configured.
+	// Only handleLogin uses it: no other route ever sees a password, because
+	// login exchanges the password for one of the jwtSecret-signed tokens the
+	// Auth path already accepts.
+	ldap *auth.LDAPAuthenticator
+
+	// ldapTokenTTL is how long a token minted by handleLogin stays valid.
+	ldapTokenTTL time.Duration
+
+	// loginLimiter is the per-IP rate limit for POST /api/v1/auth/login,
+	// owned per Server rather than package-global so two Servers in one
+	// process do not share a login budget. See RateLimitLogin.
+	loginLimiter *limiterSet
 
 	// bgCtx/bgCancel bound every background transfer/resume/repair
 	// goroutine's lifetime. Deliberately NOT the triggering HTTP request's
@@ -98,7 +123,13 @@ func New(s *store.Store) *Server {
 		jwtSecret: os.Getenv("MOVEXA_JWT_SECRET"),
 		bgCtx:     context.Background(),
 		metrics:   observ.New(),
+
+		loginLimiter: newLimiterSet(loginRateLimit, loginRateBurst),
 	}
+	// Optional enterprise identity providers (OIDC verifier, LDAP directory).
+	// Reads MOVEXA_OIDC_* / MOVEXA_LDAP_* and leaves the corresponding field
+	// nil when unset — see configureIdentityProviders in handlers_auth.go.
+	srv.configureIdentityProviders()
 	srv.router = srv.routes()
 	return srv
 }

@@ -11,9 +11,9 @@ import (
 // rather than chi: chi was specced but never actually present in go.mod
 // when this package was built, and ServeMux covers every route here without
 // a new dependency. /healthz, /readyz, /metrics are the only routes NOT
-// wrapped in Auth (see middleware.go's doc comment) — everything else,
-// reads included, requires a bearer token: this is a private orchestration
-// API, not a public one.
+// wrapped in Auth (see middleware.go's doc comment), alongside
+// POST /api/v1/auth/login — everything else, reads included, requires a
+// bearer token: this is a private orchestration API, not a public one.
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -30,6 +30,16 @@ func (s *Server) routes() http.Handler {
 	mutating := func(h http.HandlerFunc) http.Handler {
 		return withRobustness(s.Auth(RequireRole(RoleOperator)(h).ServeHTTP))
 	}
+
+	// POST /api/v1/auth/login is the fourth and last unauthenticated route,
+	// and necessarily so: it is where directory credentials are first
+	// presented, before any bearer token exists. It does not bypass the
+	// Principal/RequireRole seam — it feeds it, by minting one of the HMAC
+	// JWTs Auth already verifies (see handlers_auth.go's handleLogin). It
+	// carries its own tighter per-IP limit on top of the global one because
+	// it is the only unauthenticated route that does real work (an LDAP bind
+	// plus an audit-log write) per request.
+	mux.Handle(loginPath, withRobustness(s.RateLimitLogin(http.HandlerFunc(s.handleLogin))))
 
 	mux.Handle("POST /api/v1/jobs", mutating(s.handleCreateJob))
 	mux.Handle("GET /api/v1/jobs", protected(s.handleListJobs))

@@ -38,6 +38,10 @@ additional restrictions beyond what is stated here.
   go-textseg (github.com/apparentlymart/go-textseg)    Apache License 2.0
   go-wordwrap (github.com/mitchellh/go-wordwrap)       MIT
 
+  go-ldap (github.com/go-ldap/ldap/v3)                 MIT
+  asn1-ber (github.com/go-asn1-ber/asn1-ber)           MIT
+  go-ntlmssp (github.com/Azure/go-ntlmssp)             MIT
+
   rclone (github.com/rclone/rclone)                    MIT
   Azure SDK for Go (github.com/Azure/azure-sdk-for-go/sdk/*)  MIT
   MSAL for Go (github.com/AzureAD/microsoft-authentication-library-for-go)  MIT
@@ -45,6 +49,14 @@ additional restrictions beyond what is stated here.
   golang.org/x/oauth2                                  BSD 3-Clause
   google.golang.org/api                                BSD 3-Clause
   google.golang.org/{genproto,grpc,protobuf}           Apache License 2.0
+
+  go-ldap is the pure-Go LDAP v3 client behind internal/auth's directory
+  authenticator (Phase 7 enterprise auth). It pulls in asn1-ber (BER/DER
+  codec) and go-ntlmssp (optional NTLM bind support, unused by Movexa but
+  linked); all three are MIT and none require cgo. The OIDC verifier
+  alongside it adds no dependency at all: it reuses golang-jwt/jwt/v5
+  (already listed above) plus encoding/json, math/big and crypto/{rsa,ecdsa}
+  from the standard library for JWKS parsing.
 
   All of the above are permissive licenses (Apache-2.0 / MIT / BSD / ISC),
   or — in HCL's case — the Mozilla Public License 2.0, a weak/file-level
