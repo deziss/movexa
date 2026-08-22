@@ -48,18 +48,18 @@ func runVerify(cmd *cobra.Command, g *Globals, runIDArg string, last bool, level
 	}
 
 	ctx := ctxFor(cmd)
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	run, err := resolveRun(ctx, s, runIDArg, last)
+	run, err := resolveRun(ctx, s, sc, runIDArg, last)
 	if err != nil {
 		return err
 	}
 
-	job, err := s.GetJob(ctx, run.JobID)
+	job, err := s.GetJob(ctx, sc, run.JobID)
 	if err != nil {
 		return fmt.Errorf("get job: %w", err)
 	}
@@ -68,7 +68,7 @@ func runVerify(cmd *cobra.Command, g *Globals, runIDArg string, last bool, level
 		return err
 	}
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	ep, err := e.OpenEndpoints(ctx, jobSpec)
 	if err != nil {
 		return err
@@ -133,13 +133,18 @@ func printVerifyResults(cmd *cobra.Command, results []movexatypes.VerifyResult) 
 // resolveRun looks up a run by explicit ID or, when last is true, the most
 // recently started run — shared by verify.go and (once built) resume.go/
 // status.go, all of which accept the same run-id-or-last pattern.
-func resolveRun(ctx context.Context, s *store.Store, runIDArg string, last bool) (db.Run, error) {
+func resolveRun(ctx context.Context, s *store.Store, sc store.Scope, runIDArg string, last bool) (db.Run, error) {
 	if last {
-		return s.GetLastRun(ctx)
+		// Scoped: an unscoped "most recent run overall" would hand
+		// `movexa resume --last` whichever tenant's run happened to be newest
+		// and start moving its bytes.
+		return s.GetLastRun(ctx, sc)
 	}
 	id, err := uuid.Parse(runIDArg)
 	if err != nil {
 		return db.Run{}, fmt.Errorf("invalid run id %q: %w", runIDArg, err)
 	}
-	return s.GetRun(ctx, id)
+	// A run in another tenant comes back as pgx.ErrNoRows here, identical to
+	// a run id that does not exist at all.
+	return s.GetRun(ctx, sc, id)
 }

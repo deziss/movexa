@@ -7,25 +7,44 @@ package db
 
 import (
 	"context"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const insertAuditLog = `-- name: InsertAuditLog :exec
-INSERT INTO audit_log (actor, action, target, meta)
-VALUES ($1, $2, $3, $4)
+
+INSERT INTO audit_log (tenant_id, actor, action, target, meta)
+VALUES ($1, $2, $3, $4, $5)
 `
 
 type InsertAuditLogParams struct {
-	Actor  string  `json:"actor"`
-	Action string  `json:"action"`
-	Target *string `json:"target"`
-	Meta   []byte  `json:"meta"`
+	TenantID uuid.UUID `json:"tenant_id"`
+	Actor    string    `json:"actor"`
+	Action   string    `json:"action"`
+	Target   *string   `json:"target"`
+	Meta     []byte    `json:"meta"`
 }
 
+// audit_log carries tenant_id directly (one of the three tables that do; see
+// 000003_tenants.up.sql). An audit row is a record about one tenant's
+// operation, and GET /api/v1/audit-logs is readable by any authenticated
+// caller of that tenant — so an unscoped read here would hand every operator
+// the actor names, action names and target ids of every other tenant.
 // Every mutating API/CLI operation writes one of these — see AGENTS.md's
 // "every destructive operation must be journaled" rule and the Phase 7 audit
 // surface this feeds (docs/ROADMAP.md).
+//
+// tenant_id is a required argument, not a nullable guard: there is no such
+// thing as a cross-tenant audit row. The one awkward case is an event that
+// happens BEFORE any tenant is known — a failed login (POST
+// /api/v1/auth/login with bad credentials, which never resolves a directory
+// entry and therefore never resolves a tenant attribute). internal/api
+// attributes those to the server's default tenant; see its auditAs doc
+// comment for why, and docs/DEFERRED.md for the residual tradeoff.
 func (q *Queries) InsertAuditLog(ctx context.Context, db DBTX, arg InsertAuditLogParams) error {
 	_, err := db.Exec(ctx, insertAuditLog,
+		arg.TenantID,
 		arg.Actor,
 		arg.Action,
 		arg.Target,
@@ -35,19 +54,21 @@ func (q *Queries) InsertAuditLog(ctx context.Context, db DBTX, arg InsertAuditLo
 }
 
 const listAuditLog = `-- name: ListAuditLog :many
-SELECT id, actor, action, target, meta, at FROM audit_log
+SELECT id, actor, action, target, meta, at, tenant_id FROM audit_log
 WHERE ($1::text IS NULL OR target = $1)
+  AND ($2::uuid IS NULL OR tenant_id = $2)
 ORDER BY at DESC
-LIMIT $2
+LIMIT $3
 `
 
 type ListAuditLogParams struct {
-	Target   *string `json:"target"`
-	RowLimit int32   `json:"row_limit"`
+	Target   *string     `json:"target"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+	RowLimit int32       `json:"row_limit"`
 }
 
 func (q *Queries) ListAuditLog(ctx context.Context, db DBTX, arg ListAuditLogParams) ([]AuditLog, error) {
-	rows, err := db.Query(ctx, listAuditLog, arg.Target, arg.RowLimit)
+	rows, err := db.Query(ctx, listAuditLog, arg.Target, arg.TenantID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +83,7 @@ func (q *Queries) ListAuditLog(ctx context.Context, db DBTX, arg ListAuditLogPar
 			&i.Target,
 			&i.Meta,
 			&i.At,
+			&i.TenantID,
 		); err != nil {
 			return nil, err
 		}

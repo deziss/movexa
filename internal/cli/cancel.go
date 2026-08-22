@@ -31,7 +31,7 @@ func runCancel(cmd *cobra.Command, g *Globals, runIDArg string) error {
 		return fmt.Errorf("invalid run id %q: %w", runIDArg, err)
 	}
 
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
@@ -44,14 +44,14 @@ func runCancel(cmd *cobra.Command, g *Globals, runIDArg string) error {
 	// out from under that process would leave its in-memory state
 	// inconsistent with what Postgres says happened.
 	workerID := fmt.Sprintf("cli-cancel-%d", os.Getpid())
-	if _, err := s.ClaimRunByID(ctx, id, workerID); err != nil {
+	if _, err := s.ClaimRunByID(ctx, sc, id, workerID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("run %s is not cancelable right now (another worker holds a live lease on it, or it's already in a terminal state)", id)
 		}
 		return fmt.Errorf("claim run: %w", err)
 	}
 
-	if err := s.SetRunStatus(ctx, id, movexatypes.RunCancelled, ""); err != nil {
+	if err := s.SetRunStatus(ctx, sc, id, movexatypes.RunCancelled, ""); err != nil {
 		return fmt.Errorf("set run cancelled: %w", err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "run %s cancelled\n", id)

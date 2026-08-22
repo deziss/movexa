@@ -9,12 +9,23 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countPlanItemsByOp = `-- name: CountPlanItemsByOp :many
-SELECT op, count(*) AS n, coalesce(sum(size), 0)::bigint AS total_bytes
-FROM plan_items WHERE run_id = $1 GROUP BY op
+SELECT plan_items.op, count(*) AS n, coalesce(sum(plan_items.size), 0)::bigint AS total_bytes
+FROM plan_items
+WHERE plan_items.run_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = plan_items.run_id AND j.tenant_id = $2))
+GROUP BY plan_items.op
 `
+
+type CountPlanItemsByOpParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
 
 type CountPlanItemsByOpRow struct {
 	Op         string `json:"op"`
@@ -22,8 +33,8 @@ type CountPlanItemsByOpRow struct {
 	TotalBytes int64  `json:"total_bytes"`
 }
 
-func (q *Queries) CountPlanItemsByOp(ctx context.Context, db DBTX, runID uuid.UUID) ([]CountPlanItemsByOpRow, error) {
-	rows, err := db.Query(ctx, countPlanItemsByOp, runID)
+func (q *Queries) CountPlanItemsByOp(ctx context.Context, db DBTX, arg CountPlanItemsByOpParams) ([]CountPlanItemsByOpRow, error) {
+	rows, err := db.Query(ctx, countPlanItemsByOp, arg.RunID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -43,11 +54,20 @@ func (q *Queries) CountPlanItemsByOp(ctx context.Context, db DBTX, runID uuid.UU
 }
 
 const deletePlanItems = `-- name: DeletePlanItems :execrows
-DELETE FROM plan_items WHERE run_id = $1
+DELETE FROM plan_items
+WHERE plan_items.run_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = plan_items.run_id AND j.tenant_id = $2))
 `
 
-func (q *Queries) DeletePlanItems(ctx context.Context, db DBTX, runID uuid.UUID) (int64, error) {
-	result, err := db.Exec(ctx, deletePlanItems, runID)
+type DeletePlanItemsParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) DeletePlanItems(ctx context.Context, db DBTX, arg DeletePlanItemsParams) (int64, error) {
+	result, err := db.Exec(ctx, deletePlanItems, arg.RunID, arg.TenantID)
 	if err != nil {
 		return 0, err
 	}
@@ -55,27 +75,42 @@ func (q *Queries) DeletePlanItems(ctx context.Context, db DBTX, runID uuid.UUID)
 }
 
 const insertPlanItem = `-- name: InsertPlanItem :one
+
 INSERT INTO plan_items (run_id, src_key, dst_key, op, reason, size, src_meta, dst_meta)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+SELECT $1::uuid, $2::text, $3::text,
+       $4::text, $5::text, $6::bigint,
+       $7::jsonb, $8::jsonb
+WHERE ($9::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = $1::uuid AND j.tenant_id = $9))
 RETURNING id, run_id, src_key, dst_key, op, reason, size, src_meta, dst_meta
 `
 
 type InsertPlanItemParams struct {
-	RunID   uuid.UUID `json:"run_id"`
-	SrcKey  string    `json:"src_key"`
-	DstKey  string    `json:"dst_key"`
-	Op      string    `json:"op"`
-	Reason  string    `json:"reason"`
-	Size    int64     `json:"size"`
-	SrcMeta []byte    `json:"src_meta"`
-	DstMeta []byte    `json:"dst_meta"`
+	RunID    uuid.UUID   `json:"run_id"`
+	SrcKey   string      `json:"src_key"`
+	DstKey   string      `json:"dst_key"`
+	Op       string      `json:"op"`
+	Reason   string      `json:"reason"`
+	Size     int64       `json:"size"`
+	SrcMeta  []byte      `json:"src_meta"`
+	DstMeta  []byte      `json:"dst_meta"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
+// plan_items carries no tenant_id: its tenant is jobs.tenant_id, reached via
+// plan_items.run_id -> runs.job_id -> jobs.id. See runs.sql's header and
+// 000003_tenants.up.sql for why this is a join, not a denormalized copy.
+//
+// run_id here is frequently caller-supplied (GET /api/v1/runs/{id}/plan), so
+// these guards are load-bearing, not decoration.
 // Single-row path for small trees. Huge trees use the hand-written
 // pgx CopyFrom bulk loader in internal/store/store.go instead (COPY is
 // materially faster than N individual INSERTs at the ~5k-row batch sizes
 // Discover produces for large prefixes) — see docs/ENGINE.md's Discover
-// section.
+// section. That COPY path cannot express a WHERE clause, so internal/store
+// verifies the run's tenant with one GetRun before starting the copy; see
+// BulkInsertPlanItems' doc comment.
 func (q *Queries) InsertPlanItem(ctx context.Context, db DBTX, arg InsertPlanItemParams) (PlanItem, error) {
 	row := db.QueryRow(ctx, insertPlanItem,
 		arg.RunID,
@@ -86,6 +121,7 @@ func (q *Queries) InsertPlanItem(ctx context.Context, db DBTX, arg InsertPlanIte
 		arg.Size,
 		arg.SrcMeta,
 		arg.DstMeta,
+		arg.TenantID,
 	)
 	var i PlanItem
 	err := row.Scan(
@@ -103,11 +139,21 @@ func (q *Queries) InsertPlanItem(ctx context.Context, db DBTX, arg InsertPlanIte
 }
 
 const listPlanItems = `-- name: ListPlanItems :many
-SELECT id, run_id, src_key, dst_key, op, reason, size, src_meta, dst_meta FROM plan_items WHERE run_id = $1 ORDER BY src_key
+SELECT plan_items.id, plan_items.run_id, plan_items.src_key, plan_items.dst_key, plan_items.op, plan_items.reason, plan_items.size, plan_items.src_meta, plan_items.dst_meta FROM plan_items
+WHERE plan_items.run_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = plan_items.run_id AND j.tenant_id = $2))
+ORDER BY plan_items.src_key
 `
 
-func (q *Queries) ListPlanItems(ctx context.Context, db DBTX, runID uuid.UUID) ([]PlanItem, error) {
-	rows, err := db.Query(ctx, listPlanItems, runID)
+type ListPlanItemsParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) ListPlanItems(ctx context.Context, db DBTX, arg ListPlanItemsParams) ([]PlanItem, error) {
+	rows, err := db.Query(ctx, listPlanItems, arg.RunID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -137,16 +183,22 @@ func (q *Queries) ListPlanItems(ctx context.Context, db DBTX, runID uuid.UUID) (
 }
 
 const listPlanItemsByOp = `-- name: ListPlanItemsByOp :many
-SELECT id, run_id, src_key, dst_key, op, reason, size, src_meta, dst_meta FROM plan_items WHERE run_id = $1 AND op = $2 ORDER BY src_key
+SELECT plan_items.id, plan_items.run_id, plan_items.src_key, plan_items.dst_key, plan_items.op, plan_items.reason, plan_items.size, plan_items.src_meta, plan_items.dst_meta FROM plan_items
+WHERE plan_items.run_id = $1 AND plan_items.op = $2
+  AND ($3::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = plan_items.run_id AND j.tenant_id = $3))
+ORDER BY plan_items.src_key
 `
 
 type ListPlanItemsByOpParams struct {
-	RunID uuid.UUID `json:"run_id"`
-	Op    string    `json:"op"`
+	RunID    uuid.UUID   `json:"run_id"`
+	Op       string      `json:"op"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) ListPlanItemsByOp(ctx context.Context, db DBTX, arg ListPlanItemsByOpParams) ([]PlanItem, error) {
-	rows, err := db.Query(ctx, listPlanItemsByOp, arg.RunID, arg.Op)
+	rows, err := db.Query(ctx, listPlanItemsByOp, arg.RunID, arg.Op, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}

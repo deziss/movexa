@@ -9,25 +9,39 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const insertVerification = `-- name: InsertVerification :one
+
 INSERT INTO verifications (item_id, level, ok, method, bad_chunks, expected, actual, detail)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+SELECT $1::uuid, $2::text, $3::boolean,
+       $4::text, $5::int[],
+       $6::text, $7::text, $8::text
+WHERE ($9::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = $1::uuid AND j.tenant_id = $9))
 RETURNING id, item_id, level, ok, method, bad_chunks, expected, actual, detail, checked_at
 `
 
 type InsertVerificationParams struct {
-	ItemID    uuid.UUID `json:"item_id"`
-	Level     string    `json:"level"`
-	Ok        bool      `json:"ok"`
-	Method    string    `json:"method"`
-	BadChunks []int32   `json:"bad_chunks"`
-	Expected  *string   `json:"expected"`
-	Actual    *string   `json:"actual"`
-	Detail    *string   `json:"detail"`
+	ItemID    uuid.UUID   `json:"item_id"`
+	Level     string      `json:"level"`
+	Ok        bool        `json:"ok"`
+	Method    string      `json:"method"`
+	BadChunks []int32     `json:"bad_chunks"`
+	Expected  *string     `json:"expected"`
+	Actual    *string     `json:"actual"`
+	Detail    *string     `json:"detail"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
+// verifications carries no tenant_id: its tenant is jobs.tenant_id, reached
+// via verifications.item_id -> transfer_items.run_id -> runs.job_id ->
+// jobs.id. See 000003_tenants.up.sql for why this is a join, not a
+// denormalized copy.
 func (q *Queries) InsertVerification(ctx context.Context, db DBTX, arg InsertVerificationParams) (Verification, error) {
 	row := db.QueryRow(ctx, insertVerification,
 		arg.ItemID,
@@ -38,6 +52,7 @@ func (q *Queries) InsertVerification(ctx context.Context, db DBTX, arg InsertVer
 		arg.Expected,
 		arg.Actual,
 		arg.Detail,
+		arg.TenantID,
 	)
 	var i Verification
 	err := row.Scan(
@@ -56,11 +71,23 @@ func (q *Queries) InsertVerification(ctx context.Context, db DBTX, arg InsertVer
 }
 
 const listVerificationsForItem = `-- name: ListVerificationsForItem :many
-SELECT id, item_id, level, ok, method, bad_chunks, expected, actual, detail, checked_at FROM verifications WHERE item_id = $1 ORDER BY checked_at DESC
+SELECT verifications.id, verifications.item_id, verifications.level, verifications.ok, verifications.method, verifications.bad_chunks, verifications.expected, verifications.actual, verifications.detail, verifications.checked_at FROM verifications
+WHERE verifications.item_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = verifications.item_id AND j.tenant_id = $2))
+ORDER BY verifications.checked_at DESC
 `
 
-func (q *Queries) ListVerificationsForItem(ctx context.Context, db DBTX, itemID uuid.UUID) ([]Verification, error) {
-	rows, err := db.Query(ctx, listVerificationsForItem, itemID)
+type ListVerificationsForItemParams struct {
+	ItemID   uuid.UUID   `json:"item_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) ListVerificationsForItem(ctx context.Context, db DBTX, arg ListVerificationsForItemParams) ([]Verification, error) {
+	rows, err := db.Query(ctx, listVerificationsForItem, arg.ItemID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +121,22 @@ const listVerificationsForRun = `-- name: ListVerificationsForRun :many
 SELECT v.id, v.item_id, v.level, v.ok, v.method, v.bad_chunks, v.expected, v.actual, v.detail, v.checked_at FROM verifications v
 JOIN transfer_items ti ON ti.id = v.item_id
 WHERE ti.run_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = ti.run_id AND j.tenant_id = $2))
 ORDER BY v.checked_at DESC
 `
 
-func (q *Queries) ListVerificationsForRun(ctx context.Context, db DBTX, runID uuid.UUID) ([]Verification, error) {
-	rows, err := db.Query(ctx, listVerificationsForRun, runID)
+type ListVerificationsForRunParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// run_id is caller-supplied (GET /api/v1/runs/{id}/verify). The transfer_items
+// join was already here to reach run_id; the jobs join extends the same walk
+// one hop further to reach the authoritative tenant_id.
+func (q *Queries) ListVerificationsForRun(ctx context.Context, db DBTX, arg ListVerificationsForRunParams) ([]Verification, error) {
+	rows, err := db.Query(ctx, listVerificationsForRun, arg.RunID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}

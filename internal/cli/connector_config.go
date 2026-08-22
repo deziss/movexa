@@ -54,13 +54,13 @@ func runConnectorConfigAdd(cmd *cobra.Command, g *Globals, name, scheme, configF
 		return fmt.Errorf("--config: %w", err)
 	}
 
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	created, err := s.CreateConnectorConfig(ctx, name, scheme, configJSON, secretFlag)
+	created, err := s.CreateConnectorConfig(ctx, sc, name, scheme, configJSON, secretFlag)
 	if err != nil {
 		return fmt.Errorf("create connector config %q: %w", name, err)
 	}
@@ -70,13 +70,13 @@ func runConnectorConfigAdd(cmd *cobra.Command, g *Globals, name, scheme, configF
 
 func runConnectorConfigList(cmd *cobra.Command, g *Globals) error {
 	ctx := ctxFor(cmd)
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	configs, err := s.ListConnectorConfigs(ctx)
+	configs, err := s.ListConnectorConfigs(ctx, sc)
 	if err != nil {
 		return fmt.Errorf("list connector configs: %w", err)
 	}
@@ -100,13 +100,13 @@ func runConnectorConfigList(cmd *cobra.Command, g *Globals) error {
 
 func runConnectorConfigGet(cmd *cobra.Command, g *Globals, name string) error {
 	ctx := ctxFor(cmd)
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	c, err := s.GetConnectorConfigByName(ctx, name)
+	c, err := s.GetConnectorConfigByName(ctx, sc, name)
 	if err != nil {
 		return fmt.Errorf("get connector config %q: %w", name, err)
 	}
@@ -132,13 +132,13 @@ func runConnectorConfigGet(cmd *cobra.Command, g *Globals, name string) error {
 
 func runConnectorConfigRm(cmd *cobra.Command, g *Globals, name string) error {
 	ctx := ctxFor(cmd)
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	ok, err := s.DeleteConnectorConfig(ctx, name)
+	ok, err := s.DeleteConnectorConfig(ctx, sc, name)
 	if err != nil {
 		return fmt.Errorf("delete connector config %q: %w", name, err)
 	}

@@ -37,6 +37,17 @@
 // find out at startup, not discover months later that it never worked.
 // applyRoleMap additionally filters "admin" out of its own output so even a
 // bug in config parsing cannot produce it.
+//
+// # And the exactly-parallel rule for tenants
+//
+// internal/api's Principal carries a TenantID whose nil value means
+// super-admin / cross-tenant, reachable only from the local break-glass
+// MOVEXA_API_TOKEN. Neither provider here can produce that value, by
+// construction rather than by convention: an Identity reports its tenant as a
+// NAME (Identity.TenantName), never as a resolved id and never as a nil
+// pointer, and internal/api rejects a login whose name does not resolve to a
+// real tenant. So the worst an IdP or directory can do by naming a
+// nonexistent tenant is fail; it can never fall through to "all tenants".
 package auth
 
 import (
@@ -60,6 +71,27 @@ type Identity struct {
 	// Roles are Movexa role names, already mapped through the operator's
 	// role map and de-duplicated. Never contains RoleAdmin.
 	Roles []string
+
+	// TenantName is the Movexa tenant this identity claims, by NAME — an
+	// OIDC claim value (MOVEXA_OIDC_TENANT_CLAIM) or an LDAP attribute value
+	// (MOVEXA_LDAP_TENANT_ATTR), falling back to MOVEXA_LDAP_DEFAULT_TENANT
+	// where configured.
+	//
+	// # Why a name and not a resolved tenant id
+	//
+	// Resolving a name to a tenant id needs the database, and this package
+	// deliberately holds no store handle (see the package doc comment: these
+	// providers must be unit-testable without a Postgres). So the provider
+	// reports what the directory or IdP SAID, and internal/api — which does
+	// hold the store — resolves it and REJECTS the login if it does not name
+	// a real tenant. That keeps "an external claim can never become
+	// cross-tenant access" enforceable in exactly one place
+	// (api.Server.principalFromIdentity) rather than in two providers.
+	//
+	// An empty TenantName is therefore not "no tenant" and not "any tenant":
+	// it is a rejected login. There is no value this field can hold that
+	// makes a principal a super-admin — see api.Principal.TenantID.
+	TenantName string
 }
 
 // RoleAdmin is the role name internal/api's RequireRole treats as an

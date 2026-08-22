@@ -44,7 +44,7 @@ func (f ItemFailure) Error() string { return fmt.Sprintf("%s: %v", f.SrcKey, f.E
 // can decide whether that's acceptable (--atomic callers roll back on any
 // failure; the default is "best effort, report what didn't make it").
 func (e *Engine) Transfer(ctx context.Context, runID uuid.UUID, src, dst connector.Session, opts TransferOptions) error {
-	run, err := e.Store.GetRun(ctx, runID)
+	run, err := e.Store.GetRun(ctx, e.Scope, runID)
 	if err != nil {
 		return fmt.Errorf("engine: get run: %w", err)
 	}
@@ -62,7 +62,7 @@ func (e *Engine) Transfer(ctx context.Context, runID uuid.UUID, src, dst connect
 	var failures []ItemFailure
 
 	for {
-		item, err := e.Store.ClaimTransferItem(ctx, runID)
+		item, err := e.Store.ClaimTransferItem(ctx, e.Scope, runID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
 		}
@@ -72,7 +72,7 @@ func (e *Engine) Transfer(ctx context.Context, runID uuid.UUID, src, dst connect
 
 		if err := e.transferOneItem(ctx, tr, src, dst, item, nil, opts); err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: err})
-			if failErr := e.Store.FailTransferItem(ctx, item.ID); failErr != nil {
+			if failErr := e.Store.FailTransferItem(ctx, e.Scope, item.ID); failErr != nil {
 				return fmt.Errorf("engine: mark item %s failed (after transfer error %v): %w", item.SrcKey, err, failErr)
 			}
 			continue
@@ -80,7 +80,7 @@ func (e *Engine) Transfer(ctx context.Context, runID uuid.UUID, src, dst connect
 
 		bytesDone += item.Size
 		itemsDone++
-		if err := e.Store.UpdateRunProgress(ctx, runID, bytesDone, itemsDone); err != nil {
+		if err := e.Store.UpdateRunProgress(ctx, e.Scope, runID, bytesDone, itemsDone); err != nil {
 			return fmt.Errorf("engine: update run progress: %w", err)
 		}
 	}
@@ -118,12 +118,12 @@ func (e *Engine) transferOneItem(ctx context.Context, tr transport.Transport, sr
 		for i, r := range ranges {
 			seeds[i] = store.ChunkSeed{PartNum: int32(r.PartNum), Offset: r.Offset, Length: r.Length}
 		}
-		if err := e.Store.InitChunkStates(ctx, item.ID, seeds); err != nil {
+		if err := e.Store.InitChunkStates(ctx, e.Scope, item.ID, seeds); err != nil {
 			return fmt.Errorf("pre-register chunk layout: %w", err)
 		}
 	}
 
-	sink := newBatchingSink(e.Store, item.ID)
+	sink := newBatchingSink(e.Store, e.Scope, item.ID)
 	prog := make(chan transport.Progress, 16)
 	done := make(chan struct{})
 	go func() {
@@ -151,7 +151,7 @@ func (e *Engine) transferOneItem(ctx context.Context, tr transport.Transport, sr
 		return transferErr
 	}
 
-	if err := e.Store.CompleteTransferItem(ctx, item.ID, result.Digest); err != nil {
+	if err := e.Store.CompleteTransferItem(ctx, e.Scope, item.ID, result.Digest); err != nil {
 		return fmt.Errorf("mark item complete: %w", err)
 	}
 	return nil

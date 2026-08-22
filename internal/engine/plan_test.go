@@ -30,6 +30,23 @@ func testStore(t *testing.T) *store.Store {
 	return s
 }
 
+// testScope resolves the 'default' tenant migration 000003 creates and
+// returns a store.Scope for it. Every Store method takes one (the zero Scope
+// is rejected — see internal/store/scope.go), and these tests deliberately
+// use a CONCRETE tenant rather than store.CrossTenant() so that every query's
+// tenant guard — including the joins through jobs.tenant_id on the
+// runs/plan_items/transfer_items/chunk_state hot path — is actually exercised
+// here, not just in the isolation test. Cross-tenant behaviour is covered by
+// internal/store's TestTenantIsolation.
+func testScope(t *testing.T, s *store.Store) store.Scope {
+	t.Helper()
+	id, err := s.ResolveTenantID(context.Background(), store.DefaultTenantName)
+	if err != nil {
+		t.Fatalf("resolve default tenant %q (has migration 000003 run?): %v", store.DefaultTenantName, err)
+	}
+	return store.ForTenant(id)
+}
+
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -40,14 +57,14 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 }
 
-func newRun(t *testing.T, s *store.Store, jobSpec movexatypes.JobSpec) (jobID, runID [16]byte) {
+func newRun(t *testing.T, s *store.Store, sc store.Scope, jobSpec movexatypes.JobSpec) (jobID, runID [16]byte) {
 	t.Helper()
 	ctx := context.Background()
-	job, err := s.CreateJob(ctx, jobSpec.Name, jobSpec, "", "test")
+	job, err := s.CreateJob(ctx, sc, jobSpec.Name, jobSpec, "", "test")
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
-	run, err := s.CreateRun(ctx, job.ID)
+	run, err := s.CreateRun(ctx, sc, job.ID)
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
@@ -56,6 +73,7 @@ func newRun(t *testing.T, s *store.Store, jobSpec movexatypes.JobSpec) (jobID, r
 
 func TestPlanAllCreatesOnEmptyDestination(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(srcRoot, "a.txt"), "aaa")
 	mustWrite(t, filepath.Join(srcRoot, "sub", "b.txt"), "bbbbb")
@@ -65,9 +83,9 @@ func TestPlanAllCreatesOnEmptyDestination(t *testing.T) {
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
-	_, runID := newRun(t, s, jobSpec)
+	_, runID := newRun(t, s, sc, jobSpec)
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -90,7 +108,7 @@ func TestPlanAllCreatesOnEmptyDestination(t *testing.T) {
 		t.Fatalf("TotalBytes = %d, want 8 (3+5)", result.Plan.TotalBytes)
 	}
 
-	run, err := s.GetRun(context.Background(), runID)
+	run, err := s.GetRun(context.Background(), sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
@@ -98,7 +116,7 @@ func TestPlanAllCreatesOnEmptyDestination(t *testing.T) {
 		t.Fatalf("run.Status = %q, want planned", run.Status)
 	}
 
-	items, err := s.ListTransferItems(context.Background(), runID)
+	items, err := s.ListTransferItems(context.Background(), sc, runID)
 	if err != nil {
 		t.Fatalf("ListTransferItems: %v", err)
 	}
@@ -120,6 +138,7 @@ func TestPlanAllCreatesOnEmptyDestination(t *testing.T) {
 
 func TestPlanSkipsIdenticalCreatesUpdatesOnRerun(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(srcRoot, "same.txt"), "unchanged")
 	mustWrite(t, filepath.Join(srcRoot, "changed.txt"), "new-content-longer")
@@ -131,9 +150,9 @@ func TestPlanSkipsIdenticalCreatesUpdatesOnRerun(t *testing.T) {
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
-	_, runID := newRun(t, s, jobSpec)
+	_, runID := newRun(t, s, sc, jobSpec)
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -151,7 +170,7 @@ func TestPlanSkipsIdenticalCreatesUpdatesOnRerun(t *testing.T) {
 		t.Fatalf("Counts.Create = %d, want 0", result.Plan.Counts.Create)
 	}
 
-	items, err := s.ListPlanItemsByOp(context.Background(), runID, movexatypes.OpUpdate)
+	items, err := s.ListPlanItemsByOp(context.Background(), sc, runID, movexatypes.OpUpdate)
 	if err != nil {
 		t.Fatalf("ListPlanItemsByOp: %v", err)
 	}
@@ -162,6 +181,7 @@ func TestPlanSkipsIdenticalCreatesUpdatesOnRerun(t *testing.T) {
 
 func TestPlanMirrorModeDeletesDestOnlyFiles(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(srcRoot, "keep.txt"), "keep")
 	mustWrite(t, filepath.Join(dstRoot, "keep.txt"), "keep")
@@ -172,9 +192,9 @@ func TestPlanMirrorModeDeletesDestOnlyFiles(t *testing.T) {
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
-	_, runID := newRun(t, s, jobSpec)
+	_, runID := newRun(t, s, sc, jobSpec)
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -185,7 +205,7 @@ func TestPlanMirrorModeDeletesDestOnlyFiles(t *testing.T) {
 	if result.Plan.Counts.Delete != 1 {
 		t.Fatalf("Counts.Delete = %d, want 1 (orphan.txt)", result.Plan.Counts.Delete)
 	}
-	deleteItems, err := s.ListPlanItemsByOp(context.Background(), runID, movexatypes.OpDelete)
+	deleteItems, err := s.ListPlanItemsByOp(context.Background(), sc, runID, movexatypes.OpDelete)
 	if err != nil {
 		t.Fatalf("ListPlanItemsByOp: %v", err)
 	}
@@ -196,6 +216,7 @@ func TestPlanMirrorModeDeletesDestOnlyFiles(t *testing.T) {
 
 func TestPlanOneshotModeIgnoresDestOnlyFiles(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(srcRoot, "keep.txt"), "keep")
 	mustWrite(t, filepath.Join(dstRoot, "keep.txt"), "keep")
@@ -206,9 +227,9 @@ func TestPlanOneshotModeIgnoresDestOnlyFiles(t *testing.T) {
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
-	_, runID := newRun(t, s, jobSpec)
+	_, runID := newRun(t, s, sc, jobSpec)
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -226,6 +247,7 @@ func TestPlanOneshotModeIgnoresDestOnlyFiles(t *testing.T) {
 
 func TestPlanFiltersExclude(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(srcRoot, "keep.txt"), "keep")
 	mustWrite(t, filepath.Join(srcRoot, "ignore.tmp"), "should be excluded")
@@ -236,9 +258,9 @@ func TestPlanFiltersExclude(t *testing.T) {
 		Dest:    movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 		Filters: movexatypes.Filters{Exclude: []string{"*.tmp"}},
 	}
-	_, runID := newRun(t, s, jobSpec)
+	_, runID := newRun(t, s, sc, jobSpec)
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -249,7 +271,7 @@ func TestPlanFiltersExclude(t *testing.T) {
 	if result.Plan.Counts.Create != 1 {
 		t.Fatalf("Counts.Create = %d, want 1 (ignore.tmp excluded)", result.Plan.Counts.Create)
 	}
-	items, _ := s.ListPlanItemsByOp(context.Background(), runID, movexatypes.OpCreate)
+	items, _ := s.ListPlanItemsByOp(context.Background(), sc, runID, movexatypes.OpCreate)
 	if len(items) != 1 || items[0].SrcKey != "keep.txt" {
 		t.Fatalf("create items = %+v, want exactly keep.txt", items)
 	}
@@ -257,6 +279,7 @@ func TestPlanFiltersExclude(t *testing.T) {
 
 func TestPlanChunksLargeFiles(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 	big := make([]byte, 20<<20) // 20MiB, above the 8MiB chunk threshold.
 	if err := os.WriteFile(filepath.Join(srcRoot, "big.bin"), big, 0o644); err != nil {
@@ -273,9 +296,9 @@ func TestPlanChunksLargeFiles(t *testing.T) {
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
-	_, runID := newRun(t, s, jobSpec)
+	_, runID := newRun(t, s, sc, jobSpec)
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -283,7 +306,7 @@ func TestPlanChunksLargeFiles(t *testing.T) {
 	defer result.Src.Close()
 	defer result.Dst.Close()
 
-	items, err := s.ListTransferItems(context.Background(), runID)
+	items, err := s.ListTransferItems(context.Background(), sc, runID)
 	if err != nil {
 		t.Fatalf("ListTransferItems: %v", err)
 	}

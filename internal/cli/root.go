@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -40,6 +42,11 @@ type Globals struct {
 	WebhookSecret string
 	LogLevel      string
 	Output        string // "table" | "json"
+
+	// Tenant is the tenant every store call this invocation makes is scoped
+	// to, by name or by id — see resolveTenantScope. Empty means the
+	// 'default' tenant migration 000003 creates.
+	Tenant string
 }
 
 // NewRootCmd builds the full command tree. Exported so tests (and cmd/movexad,
@@ -68,6 +75,7 @@ func NewRootCmd() *cobra.Command {
 	pf.StringVar(&g.WebhookSecret, "webhook-secret", "", "Webhook HMAC-SHA256 signing secret (env MOVEXA_WEBHOOK_SECRET)")
 	pf.StringVar(&g.LogLevel, "log-level", "info", "debug|info|warn|error")
 	pf.StringVarP(&g.Output, "output", "o", "table", "table|json")
+	pf.StringVar(&g.Tenant, "tenant", "", "tenant name or id to act in (env MOVEXA_TENANT); defaults to \"default\"")
 
 	root.AddCommand(
 		newVersionCmd(),
@@ -89,6 +97,7 @@ func NewRootCmd() *cobra.Command {
 		newConfigCmd(g),
 		newAuditCmd(g),
 		newAdviseCmd(g),
+		newTenantsCmd(g),
 	)
 	return root
 }
@@ -137,6 +146,13 @@ func bindConfig(cmd *cobra.Command, v *viper.Viper, g *Globals) error {
 			g.WebhookSecret = s
 		}
 	}
+	// MOVEXA_TENANT (viper's AutomaticEnv with the MOVEXA prefix) and the
+	// config file's `tenant:` key, both losing to an explicit --tenant.
+	if !cmd.Flags().Changed("tenant") {
+		if t := v.GetString("tenant"); t != "" {
+			g.Tenant = t
+		}
+	}
 	return nil
 }
 
@@ -168,16 +184,74 @@ func ctxFor(cmd *cobra.Command) context.Context {
 const defaultDBURL = "postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable"
 
 // openStore is the one place every subcommand needing Postgres goes through.
-func openStore(ctx context.Context, g *Globals) (*store.Store, error) {
+// It returns the resolved tenant Scope alongside the Store so that no
+// subcommand can obtain one without the other — every store method needs a
+// Scope, and having openStore hand both back means a new command cannot
+// accidentally reach for a tenant-blind one.
+//
+// The two callers that legitimately want no scope of their own (`movexa
+// serve`, `movexa worker`) discard it with `_`: the API server derives a
+// scope per request from the caller's Principal, and a worker is deliberately
+// cross-tenant (see internal/worker.New).
+func openStore(ctx context.Context, g *Globals) (*store.Store, store.Scope, error) {
 	url := g.DBURL
 	if url == "" {
 		url = defaultDBURL
 	}
 	s, err := store.Open(ctx, url)
 	if err != nil {
-		return nil, fmt.Errorf("connect to Postgres (%s): %w", redactDBURL(url), err)
+		return nil, store.Scope{}, fmt.Errorf("connect to Postgres (%s): %w", redactDBURL(url), err)
 	}
-	return s, nil
+	sc, err := resolveTenantScope(ctx, s, g)
+	if err != nil {
+		s.Close()
+		return nil, store.Scope{}, err
+	}
+	return s, sc, nil
+}
+
+// resolveTenantScope turns --tenant / MOVEXA_TENANT (a tenant NAME or id)
+// into a store.Scope, defaulting to the 'default' tenant that migration
+// 000003 creates and backfills every pre-existing row to.
+//
+// # Why the CLI defaults where the API refuses
+//
+// internal/api fails closed: an HMAC JWT with no tenant claim is a 401, not
+// a default-tenant token, because the API is a REMOTE, multi-tenant surface
+// where a missing claim can arrive from anywhere and "guess a tenant" is how
+// isolation collapses silently.
+//
+// This is not that. `movexa` is a trusted local-operator tool: whoever can
+// run it already holds MOVEXA_DB_URL and could open the database with psql,
+// so a default here concedes nothing that was being protected. What it buys
+// is that every existing single-tenant script, Makefile and runbook keeps
+// working across this migration untouched. The difference is deliberate and
+// explicitly scoped to this surface.
+//
+// There is no cross-tenant CLI scope. An operator who wants to look at
+// another tenant names it (`--tenant other`); there is no `--all-tenants`,
+// because a tenant-blind `movexa resume --last` would happily start moving
+// somebody else's bytes.
+func resolveTenantScope(ctx context.Context, s *store.Store, g *Globals) (store.Scope, error) {
+	name := strings.TrimSpace(g.Tenant)
+	if name == "" {
+		name = store.DefaultTenantName
+	}
+	// Accept an id as readily as a name — an operator copying a tenant id out
+	// of `movexa tenants list` should not have to translate it back.
+	if id, err := uuid.Parse(name); err == nil {
+		t, err := s.GetTenantByID(ctx, id)
+		if err != nil {
+			return store.Scope{}, fmt.Errorf("no tenant with id %s (see `movexa tenants list`): %w", id, err)
+		}
+		return store.ForTenant(t.ID), nil
+	}
+	t, err := s.GetTenantByName(ctx, name)
+	if err != nil {
+		return store.Scope{}, fmt.Errorf("no tenant named %q (see `movexa tenants list`, or create it with "+
+			"`movexa tenants create %s`): %w", name, name, err)
+	}
+	return store.ForTenant(t.ID), nil
 }
 
 // redactDBURL strips a possible password before the URL appears in an error

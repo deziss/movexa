@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"text/tabwriter"
@@ -18,13 +17,16 @@ func newAuditCmd(g *Globals) *cobra.Command {
 		Use:   "audit",
 		Short: "Query audit log entries for mutating operations",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, err := openStore(context.Background(), g)
+			ctx := ctxFor(cmd)
+			st, sc, err := openStore(ctx, g)
 			if err != nil {
 				return err
 			}
 			defer st.Close()
 
-			logs, err := st.ListAuditLog(context.Background(), target, limit)
+			// Scoped: audit_log.tenant_id is a direct column, and an unscoped
+			// read here would print every other tenant's actors and targets.
+			logs, err := st.ListAuditLog(ctx, sc, target, limit)
 			if err != nil {
 				return fmt.Errorf("audit: query log: %w", err)
 			}

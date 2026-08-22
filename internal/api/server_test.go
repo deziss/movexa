@@ -24,6 +24,21 @@ import (
 
 const testToken = "test-token"
 
+// testScope resolves the 'default' tenant migration 000003 creates. Every
+// Store method takes a scope (the zero one is rejected — see
+// internal/store/scope.go); the API tests authenticate with the static
+// MOVEXA_API_TOKEN, whose Principal is cross-tenant, and whose writes
+// therefore land in the server's default tenant — the same tenant this
+// returns, so a test can read back what a request created.
+func testScope(t *testing.T, s *store.Store) store.Scope {
+	t.Helper()
+	id, err := s.ResolveTenantID(context.Background(), store.DefaultTenantName)
+	if err != nil {
+		t.Fatalf("resolve default tenant %q (has migration 000003 run?): %v", store.DefaultTenantName, err)
+	}
+	return store.ForTenant(id)
+}
+
 func testServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
 	url := os.Getenv("MOVEXA_TEST_DB_URL")
@@ -241,9 +256,10 @@ func TestRunProgressSSEEmitsAtLeastOneEvent(t *testing.T) {
 
 func TestCancelClaimableRun(t *testing.T) {
 	ts, s := testServer(t)
+	sc := testScope(t, s)
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 
-	job, err := s.CreateJob(context.Background(), "api-cancel-test", movexatypes.JobSpec{
+	job, err := s.CreateJob(context.Background(), sc, "api-cancel-test", movexatypes.JobSpec{
 		Version: "1", Name: "api-cancel-test", Mode: movexatypes.ModeOneshot,
 		Source: movexatypes.EndpointSpec{URI: "file://" + srcRoot},
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
@@ -251,7 +267,7 @@ func TestCancelClaimableRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := s.CreateRun(context.Background(), job.ID)
+	run, err := s.CreateRun(context.Background(), sc, job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +290,7 @@ func TestCancelClaimableRun(t *testing.T) {
 		t.Fatalf("POST cancel status = %d, want 200", resp.StatusCode)
 	}
 
-	final, err := s.GetRun(context.Background(), run.ID)
+	final, err := s.GetRun(context.Background(), sc, run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

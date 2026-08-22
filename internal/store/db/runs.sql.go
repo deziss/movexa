@@ -40,6 +40,16 @@ type ClaimRunParams struct {
 // orphan from a crashed/killed worker — see docs/adr/0002 for why the NEW
 // claimant must still reconcile against the real destination before
 // trusting any of this run's existing transfer_items/chunk_state).
+//
+// DELIBERATELY NOT TENANT-SCOPED, and the only such query in this directory
+// besides blocks.sql. This is the shared work queue: one pool of workers
+// drains every tenant's runs, exactly as one pool of workers drained every
+// job before tenants existed. It takes no caller-supplied identifier at all
+// (a worker cannot ask for a particular run here — that is ClaimRunByID,
+// which IS scoped), so there is nothing for a caller to point at another
+// tenant. Per-tenant worker pools / fair-share scheduling would be a real
+// feature; it is not this change, and pretending to scope this query without
+// one would just mean a worker that silently starves.
 func (q *Queries) ClaimRun(ctx context.Context, db DBTX, arg ClaimRunParams) (Run, error) {
 	row := db.QueryRow(ctx, claimRun, arg.WorkerID, arg.LeaseSeconds)
 	var i Run
@@ -64,25 +74,36 @@ func (q *Queries) ClaimRun(ctx context.Context, db DBTX, arg ClaimRunParams) (Ru
 
 const claimRunByID = `-- name: ClaimRunByID :one
 UPDATE runs
-SET status = 'running', worker_id = $2, lease_expires = now() + make_interval(secs => $3::float8),
+SET status = 'running', worker_id = $1, lease_expires = now() + make_interval(secs => $2::float8),
     started_at = COALESCE(started_at, now())
-WHERE id = $1
-  AND status IN ('planned', 'running', 'verifying')
-  AND (lease_expires IS NULL OR lease_expires < now())
+WHERE runs.id = $3
+  AND runs.status IN ('planned', 'running', 'verifying')
+  AND (runs.lease_expires IS NULL OR runs.lease_expires < now())
+  AND ($4::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $4))
 RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
 `
 
 type ClaimRunByIDParams struct {
-	ID           uuid.UUID `json:"id"`
-	WorkerID     *string   `json:"worker_id"`
-	LeaseSeconds float64   `json:"lease_seconds"`
+	WorkerID     *string     `json:"worker_id"`
+	LeaseSeconds float64     `json:"lease_seconds"`
+	ID           uuid.UUID   `json:"id"`
+	TenantID     pgtype.UUID `json:"tenant_id"`
 }
 
-// Claim a SPECIFIC run (explicit `movexa resume`/`verify --repair`), with
-// the same fencing semantics and claimable-status set as ClaimRun — fails to
-// match (0 rows) if another worker already holds a live lease on it.
+// Claim a SPECIFIC run (explicit `movexa resume`/`verify --repair`, or the
+// API's POST /runs/{id}/{resume,cancel}), with the same fencing semantics and
+// claimable-status set as ClaimRun — fails to match (0 rows) if another worker
+// already holds a live lease on it, OR if it belongs to another tenant. Both
+// failures look identical to the caller, on purpose: a distinguishable
+// "wrong tenant" answer here would confirm the existence of a run id.
 func (q *Queries) ClaimRunByID(ctx context.Context, db DBTX, arg ClaimRunByIDParams) (Run, error) {
-	row := db.QueryRow(ctx, claimRunByID, arg.ID, arg.WorkerID, arg.LeaseSeconds)
+	row := db.QueryRow(ctx, claimRunByID,
+		arg.WorkerID,
+		arg.LeaseSeconds,
+		arg.ID,
+		arg.TenantID,
+	)
 	var i Run
 	err := row.Scan(
 		&i.ID,
@@ -104,13 +125,37 @@ func (q *Queries) ClaimRunByID(ctx context.Context, db DBTX, arg ClaimRunByIDPar
 }
 
 const createRun = `-- name: CreateRun :one
+
 INSERT INTO runs (job_id, status)
-VALUES ($1, 'planning')
+SELECT $1::uuid, 'planning'
+WHERE ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j
+                  WHERE j.id = $1::uuid AND j.tenant_id = $2))
 RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
 `
 
-func (q *Queries) CreateRun(ctx context.Context, db DBTX, jobID uuid.UUID) (Run, error) {
-	row := db.QueryRow(ctx, createRun, jobID)
+type CreateRunParams struct {
+	JobID    uuid.UUID   `json:"job_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// runs carries NO tenant_id column. Its tenant is jobs.tenant_id, reached via
+// runs.job_id -- see 000003_tenants.up.sql for why this is a join rather than
+// a denormalized copy (a copy can drift; a join cannot).
+//
+// The guard shape below is always
+//
+//	AND (sqlc.narg('tenant_id')::uuid IS NULL
+//	     OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id
+//	                                       AND j.tenant_id = sqlc.narg('tenant_id')))
+//
+// so a wrong-tenant run id matches zero rows -- the same pgx.ErrNoRows a
+// nonexistent run id produces. Callers must never be able to tell those apart.
+// Scoped even though the caller has just read the job: INSERT ... SELECT ...
+// WHERE means a run for another tenant's job is not created at all (zero rows
+// -> pgx.ErrNoRows) rather than created and then noticed.
+func (q *Queries) CreateRun(ctx context.Context, db DBTX, arg CreateRunParams) (Run, error) {
+	row := db.QueryRow(ctx, createRun, arg.JobID, arg.TenantID)
 	var i Run
 	err := row.Scan(
 		&i.ID,
@@ -132,13 +177,19 @@ func (q *Queries) CreateRun(ctx context.Context, db DBTX, jobID uuid.UUID) (Run,
 }
 
 const getLastRun = `-- name: GetLastRun :one
-SELECT id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at FROM runs ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 1
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+WHERE ($1::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $1))
+ORDER BY runs.started_at DESC NULLS LAST, runs.id DESC
+LIMIT 1
 `
 
-// The most recent run overall, across all jobs — backs `--last` on
-// resume/verify/status when the caller doesn't specify a run id.
-func (q *Queries) GetLastRun(ctx context.Context, db DBTX) (Run, error) {
-	row := db.QueryRow(ctx, getLastRun)
+// The most recent run in the SCOPE, across all of that scope's jobs -- backs
+// `--last` on resume/verify/status. Scoping this is not optional: an unscoped
+// `movexa resume --last` would happily pick up (and start moving bytes for)
+// whichever tenant's run happened to be newest.
+func (q *Queries) GetLastRun(ctx context.Context, db DBTX, tenantID pgtype.UUID) (Run, error) {
+	row := db.QueryRow(ctx, getLastRun, tenantID)
 	var i Run
 	err := row.Scan(
 		&i.ID,
@@ -160,11 +211,21 @@ func (q *Queries) GetLastRun(ctx context.Context, db DBTX) (Run, error) {
 }
 
 const getLastRunForJob = `-- name: GetLastRunForJob :one
-SELECT id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at FROM runs WHERE job_id = $1 ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 1
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+WHERE runs.job_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $2))
+ORDER BY runs.started_at DESC NULLS LAST, runs.id DESC
+LIMIT 1
 `
 
-func (q *Queries) GetLastRunForJob(ctx context.Context, db DBTX, jobID uuid.UUID) (Run, error) {
-	row := db.QueryRow(ctx, getLastRunForJob, jobID)
+type GetLastRunForJobParams struct {
+	JobID    uuid.UUID   `json:"job_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) GetLastRunForJob(ctx context.Context, db DBTX, arg GetLastRunForJobParams) (Run, error) {
+	row := db.QueryRow(ctx, getLastRunForJob, arg.JobID, arg.TenantID)
 	var i Run
 	err := row.Scan(
 		&i.ID,
@@ -186,11 +247,19 @@ func (q *Queries) GetLastRunForJob(ctx context.Context, db DBTX, jobID uuid.UUID
 }
 
 const getRun = `-- name: GetRun :one
-SELECT id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at FROM runs WHERE id = $1
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+WHERE runs.id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $2))
 `
 
-func (q *Queries) GetRun(ctx context.Context, db DBTX, id uuid.UUID) (Run, error) {
-	row := db.QueryRow(ctx, getRun, id)
+type GetRunParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) GetRun(ctx context.Context, db DBTX, arg GetRunParams) (Run, error) {
+	row := db.QueryRow(ctx, getRun, arg.ID, arg.TenantID)
 	var i Run
 	err := row.Scan(
 		&i.ID,
@@ -212,21 +281,32 @@ func (q *Queries) GetRun(ctx context.Context, db DBTX, id uuid.UUID) (Run, error
 }
 
 const listRuns = `-- name: ListRuns :many
-SELECT id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at FROM runs
-WHERE ($1::uuid IS NULL OR job_id = $1)
-  AND ($2::text IS NULL OR status = $2)
-ORDER BY started_at DESC NULLS LAST, id DESC
-LIMIT $3
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+WHERE ($1::uuid IS NULL OR runs.job_id = $1)
+  AND ($2::text IS NULL OR runs.status = $2)
+  AND ($3::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $3))
+ORDER BY runs.started_at DESC NULLS LAST, runs.id DESC
+LIMIT $4
 `
 
 type ListRunsParams struct {
 	JobID    pgtype.UUID `json:"job_id"`
 	Status   *string     `json:"status"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 	RowLimit int32       `json:"row_limit"`
 }
 
+// job_id is caller-supplied (GET /api/v1/runs?job_id=...), so the tenant guard
+// here is what stops that parameter from being used to enumerate another
+// tenant's runs.
 func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]Run, error) {
-	rows, err := db.Query(ctx, listRuns, arg.JobID, arg.Status, arg.RowLimit)
+	rows, err := db.Query(ctx, listRuns,
+		arg.JobID,
+		arg.Status,
+		arg.TenantID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -262,20 +342,29 @@ func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]
 
 const renewLease = `-- name: RenewLease :execrows
 UPDATE runs
-SET lease_expires = now() + make_interval(secs => $3::float8)
-WHERE id = $1 AND worker_id = $2 AND status = 'running'
+SET lease_expires = now() + make_interval(secs => $1::float8)
+WHERE runs.id = $2 AND runs.worker_id = $3 AND runs.status = 'running'
+  AND ($4::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $4))
 `
 
 type RenewLeaseParams struct {
-	ID           uuid.UUID `json:"id"`
-	WorkerID     *string   `json:"worker_id"`
-	LeaseSeconds float64   `json:"lease_seconds"`
+	LeaseSeconds float64     `json:"lease_seconds"`
+	ID           uuid.UUID   `json:"id"`
+	WorkerID     *string     `json:"worker_id"`
+	TenantID     pgtype.UUID `json:"tenant_id"`
 }
 
 // Fencing check baked into the WHERE clause: a worker that lost its lease
-// (another worker already reclaimed) affects 0 rows here and must stop.
+// (another worker already reclaimed) affects 0 rows here and must stop. The
+// tenant guard is additive to that, not a replacement for it.
 func (q *Queries) RenewLease(ctx context.Context, db DBTX, arg RenewLeaseParams) (int64, error) {
-	result, err := db.Exec(ctx, renewLease, arg.ID, arg.WorkerID, arg.LeaseSeconds)
+	result, err := db.Exec(ctx, renewLease,
+		arg.LeaseSeconds,
+		arg.ID,
+		arg.WorkerID,
+		arg.TenantID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -284,17 +373,21 @@ func (q *Queries) RenewLease(ctx context.Context, db DBTX, arg RenewLeaseParams)
 
 const setRunPlanned = `-- name: SetRunPlanned :one
 UPDATE runs
-SET status = 'planned', transport = $2, decision = $3, total_bytes = $4, items_total = $5
-WHERE id = $1
+SET status = 'planned', transport = $1, decision = $2,
+    total_bytes = $3, items_total = $4
+WHERE runs.id = $5
+  AND ($6::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $6))
 RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
 `
 
 type SetRunPlannedParams struct {
-	ID         uuid.UUID `json:"id"`
-	Transport  *string   `json:"transport"`
-	Decision   []byte    `json:"decision"`
-	TotalBytes int64     `json:"total_bytes"`
-	ItemsTotal int32     `json:"items_total"`
+	Transport  *string     `json:"transport"`
+	Decision   []byte      `json:"decision"`
+	TotalBytes int64       `json:"total_bytes"`
+	ItemsTotal int32       `json:"items_total"`
+	ID         uuid.UUID   `json:"id"`
+	TenantID   pgtype.UUID `json:"tenant_id"`
 }
 
 // Transition planning -> planned once Discover+Plan have materialized
@@ -303,11 +396,12 @@ type SetRunPlannedParams struct {
 // prints and what the API surfaces on GET /runs/{id}.
 func (q *Queries) SetRunPlanned(ctx context.Context, db DBTX, arg SetRunPlannedParams) (Run, error) {
 	row := db.QueryRow(ctx, setRunPlanned,
-		arg.ID,
 		arg.Transport,
 		arg.Decision,
 		arg.TotalBytes,
 		arg.ItemsTotal,
+		arg.ID,
+		arg.TenantID,
 	)
 	var i Run
 	err := row.Scan(
@@ -331,43 +425,68 @@ func (q *Queries) SetRunPlanned(ctx context.Context, db DBTX, arg SetRunPlannedP
 
 const setRunStatus = `-- name: SetRunStatus :exec
 UPDATE runs
-SET status = $2,
-    error = $3,
-    finished_at = CASE WHEN $2 IN ('done','failed','cancelled','rolledback') THEN now() ELSE finished_at END
-WHERE id = $1
+SET status = $1,
+    error = $2,
+    finished_at = CASE WHEN $1 IN ('done','failed','cancelled','rolledback') THEN now() ELSE finished_at END
+WHERE runs.id = $3
+  AND ($4::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $4))
 `
 
 type SetRunStatusParams struct {
-	ID     uuid.UUID `json:"id"`
-	Status string    `json:"status"`
-	Error  *string   `json:"error"`
+	Status   string      `json:"status"`
+	Error    *string     `json:"error"`
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) SetRunStatus(ctx context.Context, db DBTX, arg SetRunStatusParams) error {
-	_, err := db.Exec(ctx, setRunStatus, arg.ID, arg.Status, arg.Error)
+	_, err := db.Exec(ctx, setRunStatus,
+		arg.Status,
+		arg.Error,
+		arg.ID,
+		arg.TenantID,
+	)
 	return err
 }
 
 const setRunVerifying = `-- name: SetRunVerifying :exec
-UPDATE runs SET status = 'verifying' WHERE id = $1
+UPDATE runs SET status = 'verifying'
+WHERE runs.id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $2))
 `
 
-func (q *Queries) SetRunVerifying(ctx context.Context, db DBTX, id uuid.UUID) error {
-	_, err := db.Exec(ctx, setRunVerifying, id)
+type SetRunVerifyingParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) SetRunVerifying(ctx context.Context, db DBTX, arg SetRunVerifyingParams) error {
+	_, err := db.Exec(ctx, setRunVerifying, arg.ID, arg.TenantID)
 	return err
 }
 
 const updateRunProgress = `-- name: UpdateRunProgress :exec
-UPDATE runs SET bytes_done = $2, items_done = $3 WHERE id = $1
+UPDATE runs SET bytes_done = $1, items_done = $2
+WHERE runs.id = $3
+  AND ($4::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $4))
 `
 
 type UpdateRunProgressParams struct {
-	ID        uuid.UUID `json:"id"`
-	BytesDone int64     `json:"bytes_done"`
-	ItemsDone int32     `json:"items_done"`
+	BytesDone int64       `json:"bytes_done"`
+	ItemsDone int32       `json:"items_done"`
+	ID        uuid.UUID   `json:"id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) UpdateRunProgress(ctx context.Context, db DBTX, arg UpdateRunProgressParams) error {
-	_, err := db.Exec(ctx, updateRunProgress, arg.ID, arg.BytesDone, arg.ItemsDone)
+	_, err := db.Exec(ctx, updateRunProgress,
+		arg.BytesDone,
+		arg.ItemsDone,
+		arg.ID,
+		arg.TenantID,
+	)
 	return err
 }

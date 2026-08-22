@@ -25,6 +25,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/deziss/movexa/internal/auth"
 	"github.com/deziss/movexa/internal/engine"
@@ -53,8 +55,24 @@ import (
 // mux or drive directly from httptest in tests.
 type Server struct {
 	store  *store.Store
-	engine *engine.Engine
 	router http.Handler
+
+	// There is deliberately NO *engine.Engine field here. See engineFor in
+	// tenants.go: a long-lived cross-tenant Engine on the Server would be one
+	// forgotten .WithScope() away from tenant-blind work on a caller-supplied
+	// run id, so handlers are made to build a scoped one instead.
+
+	// defaultTenantName / defaultTenantID are MOVEXA_DEFAULT_TENANT_NAME
+	// resolved once at construction; nil ID means it did not resolve, and
+	// every path needing a default tenant then refuses rather than guessing.
+	// See resolveDefaultTenant.
+	defaultTenantName string
+	defaultTenantID   *uuid.UUID
+
+	// jwtAllowDefaultTenant mirrors MOVEXA_JWT_ALLOW_DEFAULT_TENANT — off
+	// unless explicitly enabled. See its doc comment in tenants.go for why a
+	// production deployment must not be able to acquire this by omission.
+	jwtAllowDefaultTenant bool
 
 	// apiToken is read once from MOVEXA_API_TOKEN at construction time — see
 	// middleware.go's Auth and .env.example, which reserves this exact env
@@ -81,13 +99,33 @@ type Server struct {
 	// Auth path already accepts.
 	ldap *auth.LDAPAuthenticator
 
+	// saml is the SAML 2.0 Service Provider behind the three
+	// /api/v1/auth/saml/* routes: it renders this deployment's SP metadata,
+	// issues AuthnRequests, and verifies the assertions an IdP POSTs back.
+	// nil when not configured, or configured unusably — see
+	// configureIdentityProviders in handlers_auth.go, which fails closed.
+	//
+	// Distinct from the oidc field rather than folded into it because the two
+	// are different protocols with different trust anchors: OIDC verifies a
+	// JWS against a JWKS fetched from the issuer, SAML verifies XML-DSig
+	// against a certificate the operator supplied out of band. Sharing a
+	// field would mean a runtime type switch on every request for no gain.
+	saml *auth.SAMLProvider
+
 	// ldapTokenTTL is how long a token minted by handleLogin stays valid.
+	// Shared with the SAML ACS, which mints the same kind of token.
 	ldapTokenTTL time.Duration
 
 	// loginLimiter is the per-IP rate limit for POST /api/v1/auth/login,
 	// owned per Server rather than package-global so two Servers in one
 	// process do not share a login budget. See RateLimitLogin.
 	loginLimiter *limiterSet
+
+	// samlLimiter is the per-IP rate limit for the /api/v1/auth/saml/* routes.
+	// A separate budget from loginLimiter on purpose: the two are different
+	// unauthenticated entry points, and a flood against one must not lock
+	// legitimate users out of the other. See RateLimitSAML.
+	samlLimiter *limiterSet
 
 	// bgCtx/bgCancel bound every background transfer/resume/repair
 	// goroutine's lifetime. Deliberately NOT the triggering HTTP request's
@@ -118,18 +156,23 @@ type Server struct {
 func New(s *store.Store) *Server {
 	srv := &Server{
 		store:     s,
-		engine:    engine.New(s),
 		apiToken:  os.Getenv("MOVEXA_API_TOKEN"),
 		jwtSecret: os.Getenv("MOVEXA_JWT_SECRET"),
 		bgCtx:     context.Background(),
 		metrics:   observ.New(),
 
 		loginLimiter: newLimiterSet(loginRateLimit, loginRateBurst),
+		samlLimiter:  newLimiterSet(loginRateLimit, loginRateBurst),
 	}
-	// Optional enterprise identity providers (OIDC verifier, LDAP directory).
-	// Reads MOVEXA_OIDC_* / MOVEXA_LDAP_* and leaves the corresponding field
-	// nil when unset — see configureIdentityProviders in handlers_auth.go.
+	// Optional enterprise identity providers (OIDC verifier, LDAP directory,
+	// SAML SP). Reads MOVEXA_OIDC_* / MOVEXA_LDAP_* / MOVEXA_SAML_* and leaves
+	// the corresponding field nil when unset — see
+	// configureIdentityProviders in handlers_auth.go.
 	srv.configureIdentityProviders()
+	// Resolve MOVEXA_DEFAULT_TENANT_NAME once. Must run before the router is
+	// built only in the sense that it must run before the first request; done
+	// here so every request sees a settled value. See resolveDefaultTenant.
+	srv.resolveDefaultTenant()
 	srv.router = srv.routes()
 	return srv
 }
@@ -217,7 +260,12 @@ func (s *Server) backgroundWorkerID(kind string) string {
 // the spec's requested Verify) exactly the way internal/cli/run.go's
 // synchronous path does, just off the request goroutine. Takes ownership of
 // closing result's Sessions.
-func (s *Server) runInBackground(runID uuid.UUID, jobSpec movexatypes.JobSpec, result engine.PlanResult, parallelism int) {
+//
+// sc is the triggering request's tenant scope, captured by value: the
+// goroutine outlives the request, so it cannot read the scope back off a
+// context that has already been cancelled.
+func (s *Server) runInBackground(sc store.Scope, runID uuid.UUID, jobSpec movexatypes.JobSpec, result engine.PlanResult, parallelism int) {
+	eng := s.engineFor(sc)
 	s.goBackground("run", func(ctx context.Context) {
 		defer result.Src.Close()
 		defer result.Dst.Close()
@@ -226,7 +274,7 @@ func (s *Server) runInBackground(runID uuid.UUID, jobSpec movexatypes.JobSpec, r
 		if parallelism == 0 {
 			opts.Parallelism = jobSpec.Options.Concurrency
 		}
-		transferErr := s.engine.Transfer(ctx, runID, result.Src, result.Dst, opts)
+		transferErr := eng.Transfer(ctx, runID, result.Src, result.Dst, opts)
 
 		var verifyErr error
 		if transferErr == nil && jobSpec.Verify.Mode != movexatypes.VerifyNone {
@@ -235,19 +283,19 @@ func (s *Server) runInBackground(runID uuid.UUID, jobSpec movexatypes.JobSpec, r
 			if algo == "" {
 				algo = connector.HashBLAKE3
 			}
-			if _, err := s.engine.VerifyRun(ctx, runID, result.Src, result.Dst, level, algo); err != nil {
+			if _, err := eng.VerifyRun(ctx, runID, result.Src, result.Dst, level, algo); err != nil {
 				verifyErr = err
 			}
 		}
 
-		s.finishRun(ctx, runID, transferErr, verifyErr)
+		s.finishRun(ctx, sc, runID, transferErr, verifyErr)
 	})
 }
 
 // finishRun sets a run's terminal status from up to two independent error
 // sources (a transfer failure takes precedence in the reported message over
 // a verify failure, matching internal/cli/run.go's own ordering).
-func (s *Server) finishRun(ctx context.Context, runID uuid.UUID, transferErr, verifyErr error) {
+func (s *Server) finishRun(ctx context.Context, sc store.Scope, runID uuid.UUID, transferErr, verifyErr error) {
 	finalStatus := movexatypes.RunDone
 	errMsg := ""
 	switch {
@@ -258,7 +306,7 @@ func (s *Server) finishRun(ctx context.Context, runID uuid.UUID, transferErr, ve
 		finalStatus = movexatypes.RunFailed
 		errMsg = verifyErr.Error()
 	}
-	if err := s.store.SetRunStatus(ctx, runID, finalStatus, errMsg); err != nil {
+	if err := s.store.SetRunStatus(ctx, sc, runID, finalStatus, errMsg); err != nil {
 		log.Printf("api: set final run status for %s: %v", runID, err)
 	}
 }
@@ -298,6 +346,28 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, format string, args ...any) {
 	writeJSON(w, status, errorResponse{Error: fmt.Sprintf(format, args...)})
+}
+
+// writeStoreError is writeError with one extra step: if err is one of the two
+// tenant-Scope errors internal/store defines, its own honest status wins over
+// the fallback the handler suggested. Keeps every handler from repeating the
+// same two errors.Is checks, and keeps a store.ErrNoScope (a bug in this
+// package) from being reported as, say, a 404.
+func writeStoreError(w http.ResponseWriter, fallback int, err error, format string, args ...any) {
+	if status, ok := httpStatusForStoreErr(err); ok {
+		writeJSON(w, status, errorResponse{Error: fmt.Sprintf(format, args...)})
+		return
+	}
+	writeJSON(w, fallback, errorResponse{Error: fmt.Sprintf(format, args...)})
+}
+
+// isNotFound reports whether err is the store's "no such row in this scope"
+// answer. pgx.ErrNoRows is returned identically for "does not exist" and
+// "exists in another tenant" — see internal/store's package doc comment —
+// so a handler mapping this to 404 is what makes those two indistinguishable
+// from outside.
+func isNotFound(err error) bool {
+	return errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows)
 }
 
 // decodeJSONBody decodes r's body into v, tolerating an absent/empty body

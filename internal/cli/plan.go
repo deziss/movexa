@@ -39,22 +39,22 @@ func runPlan(cmd *cobra.Command, g *Globals, specPath, out string, explain, _ bo
 		return err
 	}
 
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	job, err := s.CreateJob(ctx, jobSpec.Name, jobSpec, jobSpec.Schedule, "cli")
+	job, err := s.CreateJob(ctx, sc, jobSpec.Name, jobSpec, jobSpec.Schedule, "cli")
 	if err != nil {
 		return fmt.Errorf("create job: %w", err)
 	}
-	run, err := s.CreateRun(ctx, job.ID)
+	run, err := s.CreateRun(ctx, sc, job.ID)
 	if err != nil {
 		return fmt.Errorf("create run: %w", err)
 	}
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(ctx, run.ID, jobSpec)
 	if err != nil {
 		return fmt.Errorf("plan: %w", err)

@@ -14,6 +14,10 @@ import (
 // wrapped in Auth (see middleware.go's doc comment), alongside
 // POST /api/v1/auth/login — everything else, reads included, requires a
 // bearer token: this is a private orchestration API, not a public one.
+//
+// The unauthenticated set is seven routes as of Phase 7: /healthz, /readyz,
+// /metrics, POST /api/v1/auth/login, and the three /api/v1/auth/saml/* routes
+// (see the comment on them below for why each one has to be).
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -40,6 +44,27 @@ func (s *Server) routes() http.Handler {
 	// it is the only unauthenticated route that does real work (an LDAP bind
 	// plus an audit-log write) per request.
 	mux.Handle(loginPath, withRobustness(s.RateLimitLogin(http.HandlerFunc(s.handleLogin))))
+
+	// The SAML routes, and the last unauthenticated ones. All three are
+	// unauthenticated by the nature of the protocol rather than by omission:
+	//
+	//   - metadata is public by design — it is what an operator hands their
+	//     IdP, and it contains only this SP's entity ID, ACS URL and public
+	//     certificate.
+	//   - login is the SP-initiated entry point, reached before any credential
+	//     exists. It mints an AuthnRequest ID, which is the state the ACS's
+	//     replay protection is built on.
+	//   - acs is where identity is first established, so there is nothing to
+	//     authenticate with yet. What stands in for it is internal/auth's
+	//     XML-DSig verification against the operator's configured IdP
+	//     certificate; see handlers_saml.go's handleSAMLACS.
+	//
+	// Like the login route they carry their own tighter per-IP limit on top of
+	// the global one, out of a separate bucket so a SAML flood cannot lock
+	// LDAP logins out (see RateLimitSAML), and all three audit their outcomes.
+	mux.Handle(samlMetadataPath, withRobustness(s.RateLimitSAML(http.HandlerFunc(s.handleSAMLMetadata))))
+	mux.Handle(samlLoginPath, withRobustness(s.RateLimitSAML(http.HandlerFunc(s.handleSAMLLogin))))
+	mux.Handle(samlACSPath, withRobustness(s.RateLimitSAML(http.HandlerFunc(s.handleSAMLACS))))
 
 	mux.Handle("POST /api/v1/jobs", mutating(s.handleCreateJob))
 	mux.Handle("GET /api/v1/jobs", protected(s.handleListJobs))

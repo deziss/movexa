@@ -12,12 +12,13 @@ import (
 )
 
 type AuditLog struct {
-	ID     int64     `json:"id"`
-	Actor  string    `json:"actor"`
-	Action string    `json:"action"`
-	Target *string   `json:"target"`
-	Meta   []byte    `json:"meta"`
-	At     time.Time `json:"at"`
+	ID       int64     `json:"id"`
+	Actor    string    `json:"actor"`
+	Action   string    `json:"action"`
+	Target   *string   `json:"target"`
+	Meta     []byte    `json:"meta"`
+	At       time.Time `json:"at"`
+	TenantID uuid.UUID `json:"tenant_id"`
 }
 
 type Block struct {
@@ -45,6 +46,7 @@ type ConnectorConfig struct {
 	Config     []byte    `json:"config"`
 	SecretRef  *string   `json:"secret_ref"`
 	OauthToken []byte    `json:"oauth_token"`
+	TenantID   uuid.UUID `json:"tenant_id"`
 }
 
 type Job struct {
@@ -54,6 +56,7 @@ type Job struct {
 	Schedule  *string   `json:"schedule"`
 	CreatedAt time.Time `json:"created_at"`
 	CreatedBy *string   `json:"created_by"`
+	TenantID  uuid.UUID `json:"tenant_id"`
 }
 
 type PlanItem struct {
@@ -83,6 +86,12 @@ type Run struct {
 	LeaseExpires pgtype.Timestamptz `json:"lease_expires"`
 	StartedAt    pgtype.Timestamptz `json:"started_at"`
 	FinishedAt   pgtype.Timestamptz `json:"finished_at"`
+}
+
+type Tenant struct {
+	ID        uuid.UUID `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type TransferItem struct {

@@ -16,7 +16,15 @@ type auditLogDTO struct {
 	CreatedAt string         `json:"created_at"`
 }
 
+// handleListAuditLogs reads the requesting tenant's audit rows. Tenant
+// scoping is the direct audit_log.tenant_id column: without it, any
+// authenticated caller of any tenant could read every other tenant's actor
+// names, action names and target ids off this route.
 func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	sc, ok := s.scopeFor(w, r)
+	if !ok {
+		return
+	}
 	target := r.URL.Query().Get("target")
 	limitStr := r.URL.Query().Get("limit")
 
@@ -27,9 +35,9 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	logs, err := s.store.ListAuditLog(r.Context(), target, limit)
+	logs, err := s.store.ListAuditLog(r.Context(), sc, target, limit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to query audit logs: %v", err)
+		writeStoreError(w, http.StatusInternalServerError, err, "failed to query audit logs: %v", err)
 		return
 	}
 

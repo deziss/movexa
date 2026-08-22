@@ -42,18 +42,18 @@ func runResume(cmd *cobra.Command, g *Globals, runIDArg string, last, watch bool
 	ctx := ctxFor(cmd)
 	out := cmd.OutOrStdout()
 
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	run, err := resolveRun(ctx, s, runIDArg, last)
+	run, err := resolveRun(ctx, s, sc, runIDArg, last)
 	if err != nil {
 		return err
 	}
 
-	job, err := s.GetJob(ctx, run.JobID)
+	job, err := s.GetJob(ctx, sc, run.JobID)
 	if err != nil {
 		return fmt.Errorf("get job: %w", err)
 	}
@@ -62,7 +62,7 @@ func runResume(cmd *cobra.Command, g *Globals, runIDArg string, last, watch bool
 		return err
 	}
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	ep, err := e.OpenEndpoints(ctx, jobSpec)
 	if err != nil {
 		return err
@@ -140,7 +140,7 @@ func runResume(cmd *cobra.Command, g *Globals, runIDArg string, last, watch bool
 		finalStatus = movexatypes.RunFailed
 		errMsg = verifyErr.Error()
 	}
-	if err := s.SetRunStatus(ctx, run.ID, finalStatus, errMsg); err != nil {
+	if err := s.SetRunStatus(ctx, sc, run.ID, finalStatus, errMsg); err != nil {
 		return fmt.Errorf("set final run status: %w", err)
 	}
 

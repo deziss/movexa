@@ -35,13 +35,27 @@ func testStore(t *testing.T) *Store {
 	return s
 }
 
+// testScope resolves the 'default' tenant migration 000003 creates and
+// returns a Scope for it. Every Store method needs one (the zero Scope is
+// rejected outright — see scope.go), so this is the one-liner these
+// integration tests use instead of threading tenants through every case.
+// TestTenantIsolation is where multiple tenants are actually exercised.
+func testScope(t *testing.T, s *Store) Scope {
+	t.Helper()
+	id, err := s.ResolveTenantID(context.Background(), DefaultTenantName)
+	if err != nil {
+		t.Fatalf("resolve default tenant %q (has migration 000003 run?): %v", DefaultTenantName, err)
+	}
+	return ForTenant(id)
+}
+
 // seedJobAndRun creates a minimal job+run so tests exercising run/item/chunk
 // behavior have a valid foreign key to hang off, without every test
 // repeating the same three lines.
-func seedJobAndRun(t *testing.T, s *Store) (jobID, runID [16]byte) {
+func seedJobAndRun(t *testing.T, s *Store, sc Scope) (jobID, runID [16]byte) {
 	t.Helper()
 	ctx := context.Background()
-	job, err := s.CreateJob(ctx, "test-job-"+t.Name(), movexatypes.JobSpec{
+	job, err := s.CreateJob(ctx, sc, "test-job-"+t.Name(), movexatypes.JobSpec{
 		Version: "1", Name: "test", Mode: movexatypes.ModeOneshot,
 		Source: movexatypes.EndpointSpec{URI: "file:///tmp/src"},
 		Dest:   movexatypes.EndpointSpec{URI: "file:///tmp/dst"},
@@ -49,7 +63,7 @@ func seedJobAndRun(t *testing.T, s *Store) (jobID, runID [16]byte) {
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
-	run, err := s.CreateRun(ctx, job.ID)
+	run, err := s.CreateRun(ctx, sc, job.ID)
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
@@ -58,6 +72,7 @@ func seedJobAndRun(t *testing.T, s *Store) (jobID, runID [16]byte) {
 
 func TestJobRoundTrip(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 
 	spec := movexatypes.JobSpec{
@@ -65,12 +80,12 @@ func TestJobRoundTrip(t *testing.T) {
 		Source: movexatypes.EndpointSpec{URI: "file:///tmp/seed"},
 		Dest:   movexatypes.EndpointSpec{URI: "s3://backups/photos", Secret: "env:MOVEXA_S3_SECRET_KEY"},
 	}
-	job, err := s.CreateJob(ctx, "photos-to-minio", spec, "0 3 * * *", "alice")
+	job, err := s.CreateJob(ctx, sc, "photos-to-minio", spec, "0 3 * * *", "alice")
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
 
-	got, err := s.GetJob(ctx, job.ID)
+	got, err := s.GetJob(ctx, sc, job.ID)
 	if err != nil {
 		t.Fatalf("GetJob: %v", err)
 	}
@@ -82,7 +97,7 @@ func TestJobRoundTrip(t *testing.T) {
 		t.Fatalf("decoded spec = %+v, want %+v", decoded, spec)
 	}
 
-	jobs, err := s.ListJobs(ctx)
+	jobs, err := s.ListJobs(ctx, sc)
 	if err != nil {
 		t.Fatalf("ListJobs: %v", err)
 	}
@@ -96,7 +111,7 @@ func TestJobRoundTrip(t *testing.T) {
 		t.Fatal("ListJobs did not include the created job")
 	}
 
-	ok, err := s.DeleteJob(ctx, job.ID)
+	ok, err := s.DeleteJob(ctx, sc, job.ID)
 	if err != nil || !ok {
 		t.Fatalf("DeleteJob: ok=%v err=%v", ok, err)
 	}
@@ -104,10 +119,11 @@ func TestJobRoundTrip(t *testing.T) {
 
 func TestClaimRunIsSkipLockedAndSingleWinner(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := seedJobAndRun(t, s)
+	_, runID := seedJobAndRun(t, s, sc)
 
-	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{"transport":"stream","reason":"test"}`), 1024, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{"transport":"stream","reason":"test"}`), 1024, 1); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
 
@@ -122,7 +138,7 @@ func TestClaimRunIsSkipLockedAndSingleWinner(t *testing.T) {
 		if i == 1 {
 			workerID = "worker-b"
 		}
-		claimed, err := s.ClaimRunByID(ctx, runID, workerID)
+		claimed, err := s.ClaimRunByID(ctx, sc, runID, workerID)
 		if err == pgx.ErrNoRows {
 			continue
 		}
@@ -139,7 +155,7 @@ func TestClaimRunIsSkipLockedAndSingleWinner(t *testing.T) {
 		t.Fatalf("winnerID = %q, want worker-a or worker-b", winnerID)
 	}
 
-	run, err := s.GetRun(ctx, runID)
+	run, err := s.GetRun(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
@@ -153,17 +169,18 @@ func TestClaimRunIsSkipLockedAndSingleWinner(t *testing.T) {
 
 func TestLeaseRenewalFencing(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := seedJobAndRun(t, s)
+	_, runID := seedJobAndRun(t, s, sc)
 
-	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{}`), 100, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{}`), 100, 1); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
-	if _, err := s.ClaimRunByID(ctx, runID, "worker-a"); err != nil {
+	if _, err := s.ClaimRunByID(ctx, sc, runID, "worker-a"); err != nil {
 		t.Fatalf("ClaimRunByID: %v", err)
 	}
 
-	ok, err := s.RenewLease(ctx, runID, "worker-a")
+	ok, err := s.RenewLease(ctx, sc, runID, "worker-a")
 	if err != nil || !ok {
 		t.Fatalf("RenewLease(owner) = %v, %v; want true, nil", ok, err)
 	}
@@ -171,7 +188,7 @@ func TestLeaseRenewalFencing(t *testing.T) {
 	// worker-b never claimed this run, so its renewal must be rejected — the
 	// fencing check that stops a zombie worker from touching state it no
 	// longer owns (docs/adr/0002).
-	ok, err = s.RenewLease(ctx, runID, "worker-b")
+	ok, err = s.RenewLease(ctx, sc, runID, "worker-b")
 	if err != nil {
 		t.Fatalf("RenewLease(non-owner): unexpected error: %v", err)
 	}
@@ -182,13 +199,14 @@ func TestLeaseRenewalFencing(t *testing.T) {
 
 func TestOrphanedLeaseIsReclaimable(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := seedJobAndRun(t, s)
+	_, runID := seedJobAndRun(t, s, sc)
 
-	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{}`), 100, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{}`), 100, 1); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
-	if _, err := s.ClaimRunByID(ctx, runID, "worker-a"); err != nil {
+	if _, err := s.ClaimRunByID(ctx, sc, runID, "worker-a"); err != nil {
 		t.Fatalf("initial claim: %v", err)
 	}
 
@@ -199,7 +217,7 @@ func TestOrphanedLeaseIsReclaimable(t *testing.T) {
 		t.Fatalf("force-expire lease: %v", err)
 	}
 
-	claimed, err := s.ClaimRunByID(ctx, runID, "worker-b")
+	claimed, err := s.ClaimRunByID(ctx, sc, runID, "worker-b")
 	if err != nil {
 		t.Fatalf("reclaim after expiry: %v", err)
 	}
@@ -210,10 +228,11 @@ func TestOrphanedLeaseIsReclaimable(t *testing.T) {
 
 func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := seedJobAndRun(t, s)
+	_, runID := seedJobAndRun(t, s, sc)
 
-	item, err := s.InsertTransferItem(ctx, runID, TransferItemSeed{
+	item, err := s.InsertTransferItem(ctx, sc, runID, TransferItemSeed{
 		SrcKey: "big.bin", DstKey: "big.bin", Size: 32 << 20,
 		Mode: movexatypes.ItemChunked, ChunkSize: 8 << 20,
 	})
@@ -221,7 +240,7 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 		t.Fatalf("InsertTransferItem: %v", err)
 	}
 
-	claimed, err := s.ClaimTransferItem(ctx, runID)
+	claimed, err := s.ClaimTransferItem(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("ClaimTransferItem: %v", err)
 	}
@@ -231,11 +250,11 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 
 	// A second claim on the same run must not return the same (now-active)
 	// item — nothing else is pending, so it should come back empty.
-	if _, err := s.ClaimTransferItem(ctx, runID); err != pgx.ErrNoRows {
+	if _, err := s.ClaimTransferItem(ctx, sc, runID); err != pgx.ErrNoRows {
 		t.Fatalf("second ClaimTransferItem = %v, want pgx.ErrNoRows (nothing left pending)", err)
 	}
 
-	if err := s.SetTransferItemDstTemp(ctx, item.ID, "big.bin.movexa-partial-abc123"); err != nil {
+	if err := s.SetTransferItemDstTemp(ctx, sc, item.ID, "big.bin.movexa-partial-abc123"); err != nil {
 		t.Fatalf("SetTransferItemDstTemp: %v", err)
 	}
 
@@ -247,11 +266,11 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 		{PartNum: 3, Offset: 16 << 20, Length: 8 << 20},
 		{PartNum: 4, Offset: 24 << 20, Length: 8 << 20},
 	}
-	if err := s.InitChunkStates(ctx, item.ID, chunks); err != nil {
+	if err := s.InitChunkStates(ctx, sc, item.ID, chunks); err != nil {
 		t.Fatalf("InitChunkStates: %v", err)
 	}
 
-	done, total, err := s.CountDoneChunks(ctx, item.ID)
+	done, total, err := s.CountDoneChunks(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("CountDoneChunks: %v", err)
 	}
@@ -259,14 +278,14 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 		t.Fatalf("CountDoneChunks = (%d, %d), want (0, 4)", done, total)
 	}
 
-	if err := s.UpsertChunkStates(ctx, []ChunkUpdate{
+	if err := s.UpsertChunkStates(ctx, sc, []ChunkUpdate{
 		{ItemID: item.ID, PartNum: 1, Offset: 0, Length: 8 << 20, Status: movexatypes.ChunkDone, Digest: []byte{0xAA, 0xBB}, ETag: "etag-1"},
 		{ItemID: item.ID, PartNum: 2, Offset: 8 << 20, Length: 8 << 20, Status: movexatypes.ChunkDone, Digest: []byte{0xCC, 0xDD}, ETag: "etag-2"},
 	}); err != nil {
 		t.Fatalf("UpsertChunkStates: %v", err)
 	}
 
-	done, total, err = s.CountDoneChunks(ctx, item.ID)
+	done, total, err = s.CountDoneChunks(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("CountDoneChunks (after flush): %v", err)
 	}
@@ -274,7 +293,7 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 		t.Fatalf("CountDoneChunks (after flush) = (%d, %d), want (2, 4)", done, total)
 	}
 
-	states, err := s.GetChunkStatesForItem(ctx, item.ID)
+	states, err := s.GetChunkStatesForItem(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("GetChunkStatesForItem: %v", err)
 	}
@@ -291,17 +310,17 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 	// Re-flushing the SAME part (upsert, not insert) must update in place,
 	// not create a duplicate row — this is the "chunk progresses from
 	// inflight to done" case docs/ENGINE.md describes.
-	if err := s.UpsertChunkStates(ctx, []ChunkUpdate{
+	if err := s.UpsertChunkStates(ctx, sc, []ChunkUpdate{
 		{ItemID: item.ID, PartNum: 3, Offset: 16 << 20, Length: 8 << 20, Status: movexatypes.ChunkInflight},
 	}); err != nil {
 		t.Fatalf("UpsertChunkStates (inflight): %v", err)
 	}
-	if err := s.UpsertChunkStates(ctx, []ChunkUpdate{
+	if err := s.UpsertChunkStates(ctx, sc, []ChunkUpdate{
 		{ItemID: item.ID, PartNum: 3, Offset: 16 << 20, Length: 8 << 20, Status: movexatypes.ChunkDone, Digest: []byte{0xEE}, ETag: "etag-3"},
 	}); err != nil {
 		t.Fatalf("UpsertChunkStates (done): %v", err)
 	}
-	states, err = s.GetChunkStatesForItem(ctx, item.ID)
+	states, err = s.GetChunkStatesForItem(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("GetChunkStatesForItem (after re-flush): %v", err)
 	}
@@ -309,10 +328,10 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 		t.Fatalf("len(states) after re-flush = %d, want 4 (no duplicate rows)", len(states))
 	}
 
-	if err := s.CompleteTransferItem(ctx, item.ID, []byte{0x01, 0x02, 0x03}); err != nil {
+	if err := s.CompleteTransferItem(ctx, sc, item.ID, []byte{0x01, 0x02, 0x03}); err != nil {
 		t.Fatalf("CompleteTransferItem: %v", err)
 	}
-	final, err := s.GetTransferItem(ctx, item.ID)
+	final, err := s.GetTransferItem(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("GetTransferItem: %v", err)
 	}
@@ -323,8 +342,9 @@ func TestTransferItemClaimAndChunkCheckpointRoundTrip(t *testing.T) {
 
 func TestBulkInsertPlanItemsAndCounts(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := seedJobAndRun(t, s)
+	_, runID := seedJobAndRun(t, s, sc)
 
 	items := []movexatypes.PlanItem{
 		{Key: "a.txt", Op: movexatypes.OpCreate, Reason: "new", Bytes: 100},
@@ -332,7 +352,7 @@ func TestBulkInsertPlanItemsAndCounts(t *testing.T) {
 		{Key: "c.txt", Op: movexatypes.OpSkip, Reason: "identical", Bytes: 300},
 		{Key: "d.txt", Op: movexatypes.OpDelete, Reason: "dest-only", Bytes: 0},
 	}
-	n, err := s.BulkInsertPlanItems(ctx, runID, items)
+	n, err := s.BulkInsertPlanItems(ctx, sc, runID, items)
 	if err != nil {
 		t.Fatalf("BulkInsertPlanItems: %v", err)
 	}
@@ -340,7 +360,7 @@ func TestBulkInsertPlanItemsAndCounts(t *testing.T) {
 		t.Fatalf("BulkInsertPlanItems inserted %d rows, want %d", n, len(items))
 	}
 
-	counts, totalBytes, err := s.PlanCounts(ctx, runID)
+	counts, totalBytes, err := s.PlanCounts(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("PlanCounts: %v", err)
 	}
@@ -351,7 +371,7 @@ func TestBulkInsertPlanItemsAndCounts(t *testing.T) {
 		t.Fatalf("totalBytes = %d, want 600", totalBytes)
 	}
 
-	listed, err := s.ListPlanItems(ctx, runID)
+	listed, err := s.ListPlanItems(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("ListPlanItems: %v", err)
 	}
@@ -362,10 +382,11 @@ func TestBulkInsertPlanItemsAndCounts(t *testing.T) {
 
 func TestResumeReconciliationStartingSet(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := seedJobAndRun(t, s)
+	_, runID := seedJobAndRun(t, s, sc)
 
-	active, err := s.InsertTransferItem(ctx, runID, TransferItemSeed{SrcKey: "active.bin", DstKey: "active.bin", Size: 10, Mode: movexatypes.ItemWhole})
+	active, err := s.InsertTransferItem(ctx, sc, runID, TransferItemSeed{SrcKey: "active.bin", DstKey: "active.bin", Size: 10, Mode: movexatypes.ItemWhole})
 	if err != nil {
 		t.Fatalf("InsertTransferItem(active): %v", err)
 	}
@@ -373,15 +394,15 @@ func TestResumeReconciliationStartingSet(t *testing.T) {
 		t.Fatalf("force active: %v", err)
 	}
 
-	done, err := s.InsertTransferItem(ctx, runID, TransferItemSeed{SrcKey: "done.bin", DstKey: "done.bin", Size: 10, Mode: movexatypes.ItemWhole})
+	done, err := s.InsertTransferItem(ctx, sc, runID, TransferItemSeed{SrcKey: "done.bin", DstKey: "done.bin", Size: 10, Mode: movexatypes.ItemWhole})
 	if err != nil {
 		t.Fatalf("InsertTransferItem(done): %v", err)
 	}
-	if err := s.CompleteTransferItem(ctx, done.ID, []byte{0x1}); err != nil {
+	if err := s.CompleteTransferItem(ctx, sc, done.ID, []byte{0x1}); err != nil {
 		t.Fatalf("CompleteTransferItem: %v", err)
 	}
 
-	resumeSet, err := s.ListItemsForResume(ctx, runID)
+	resumeSet, err := s.ListItemsForResume(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("ListItemsForResume: %v", err)
 	}
@@ -392,12 +413,13 @@ func TestResumeReconciliationStartingSet(t *testing.T) {
 
 func TestAuditLog(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 
-	if err := s.InsertAuditLog(ctx, "alice", "job.create", "job-123", []byte(`{"name":"test"}`)); err != nil {
+	if err := s.InsertAuditLog(ctx, sc, "alice", "job.create", "job-123", []byte(`{"name":"test"}`)); err != nil {
 		t.Fatalf("InsertAuditLog: %v", err)
 	}
-	entries, err := s.ListAuditLog(ctx, "job-123", 10)
+	entries, err := s.ListAuditLog(ctx, sc, "job-123", 10)
 	if err != nil {
 		t.Fatalf("ListAuditLog: %v", err)
 	}

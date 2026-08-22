@@ -22,6 +22,13 @@ const pollInterval = time.Second
 // bytes_done/items_done off the same shape GET /runs/{id} returns, so there
 // is exactly one run-progress JSON contract in this API, not two.
 func (s *Server) handleRunProgress(w http.ResponseWriter, r *http.Request) {
+	// Resolved before the stream is opened: once the SSE headers are written
+	// there is no honest way to report a 403/404, and an out-of-scope run id
+	// must not get an open stream that merely never yields data.
+	sc, ok := s.scopeFor(w, r)
+	if !ok {
+		return
+	}
 	id, err := parseUUIDParam(r, "id")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "%v", err)
@@ -45,7 +52,7 @@ func (s *Server) handleRunProgress(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 
 	for {
-		run, err := s.store.GetRun(ctx, id)
+		run, err := s.store.GetRun(ctx, sc, id)
 		if err != nil {
 			fmt.Fprintf(w, "event: error\ndata: %s\n\n", jsonOrFallback(errorResponse{Error: err.Error()}))
 			flusher.Flush()

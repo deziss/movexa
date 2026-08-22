@@ -125,7 +125,7 @@ func (e *Engine) VerifyItem(ctx context.Context, src, dst connector.Session, ite
 }
 
 func (e *Engine) persistVerification(ctx context.Context, result movexatypes.VerifyResult) (movexatypes.VerifyResult, error) {
-	saved, err := e.Store.InsertVerification(ctx, result)
+	saved, err := e.Store.InsertVerification(ctx, e.Scope, result)
 	if err != nil {
 		return result, fmt.Errorf("persist verification: %w", err)
 	}
@@ -138,7 +138,7 @@ func (e *Engine) persistVerification(ctx context.Context, result movexatypes.Ver
 // returning the part numbers that don't match (empty means every chunk
 // verified clean).
 func (e *Engine) verifyChunkedContent(ctx context.Context, dst connector.Session, item db.TransferItem, algo connector.HashAlgo) ([]int, error) {
-	chunks, err := e.Store.GetChunkStatesForItem(ctx, item.ID)
+	chunks, err := e.Store.GetChunkStatesForItem(ctx, e.Scope, item.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load chunk states: %w", err)
 	}
@@ -178,11 +178,11 @@ func hashRange(ctx context.Context, sess connector.Session, key string, off, len
 // iteration continues, same "one bad item doesn't sink the batch"
 // philosophy as Transfer).
 func (e *Engine) VerifyRun(ctx context.Context, runID uuid.UUID, src, dst connector.Session, level movexatypes.VerifyLevel, algo connector.HashAlgo) ([]movexatypes.VerifyResult, error) {
-	items, err := e.Store.ListTransferItems(ctx, runID)
+	items, err := e.Store.ListTransferItems(ctx, e.Scope, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list transfer items: %w", err)
 	}
-	if err := e.Store.SetRunVerifying(ctx, runID); err != nil {
+	if err := e.Store.SetRunVerifying(ctx, e.Scope, runID); err != nil {
 		return nil, fmt.Errorf("set run verifying: %w", err)
 	}
 

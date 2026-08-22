@@ -33,7 +33,11 @@ func runServe(cmd *cobra.Command, g *Globals, addr string, workers int) error {
 	ctx := cmd.Context()
 	out := cmd.OutOrStdout()
 
-	s, err := openStore(ctx, g)
+	// The scope openStore resolved is discarded on purpose: an API server has
+	// no single tenant. Every request derives its own from the caller's
+	// Principal (see internal/api's scopeFor), and the embedded worker is
+	// deliberately cross-tenant (see internal/worker.New).
+	s, _, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}

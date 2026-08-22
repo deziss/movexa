@@ -30,7 +30,11 @@ const (
 // Safe for concurrent CommitChunk calls (the parallel chunked transfer path
 // calls it from multiple goroutines at once).
 type batchingSink struct {
-	store  *store.Store
+	store *store.Store
+	// scope is the owning Engine's tenant scope, captured at construction:
+	// this sink's writes happen on a timer goroutine that outlives the call
+	// that created it, so it cannot read the scope off the Engine later.
+	scope  store.Scope
 	itemID uuid.UUID
 
 	mu      sync.Mutex
@@ -39,8 +43,8 @@ type batchingSink struct {
 	flushMu sync.Mutex // serializes actual flush calls so the timer goroutine and an explicit Flush never race each other's DB write.
 }
 
-func newBatchingSink(s *store.Store, itemID uuid.UUID) *batchingSink {
-	return &batchingSink{store: s, itemID: itemID}
+func newBatchingSink(s *store.Store, sc store.Scope, itemID uuid.UUID) *batchingSink {
+	return &batchingSink{store: s, scope: sc, itemID: itemID}
 }
 
 func (b *batchingSink) CommitChunk(ctx context.Context, c transport.Chunk) error {
@@ -70,7 +74,7 @@ func (b *batchingSink) CommitChunk(ctx context.Context, c transport.Chunk) error
 // happens once); safe to call outside the batching path since it's a single
 // direct write, not something worth coalescing.
 func (b *batchingSink) SetUploadID(ctx context.Context, uploadID string) error {
-	return b.store.SetTransferItemDstTemp(ctx, b.itemID, uploadID)
+	return b.store.SetTransferItemDstTemp(ctx, b.scope, b.itemID, uploadID)
 }
 
 // Flush writes whatever's pending right now. Safe to call even with nothing
@@ -93,5 +97,5 @@ func (b *batchingSink) Flush(ctx context.Context) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	return b.store.UpsertChunkStates(ctx, batch)
+	return b.store.UpsertChunkStates(ctx, b.scope, batch)
 }

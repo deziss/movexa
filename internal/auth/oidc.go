@@ -91,6 +91,15 @@ type OIDCConfig struct {
 	// is unreachable from inside a private network while the JWKS mirror is.
 	JWKSURI string
 
+	// TenantClaim is a dot-separated path (same syntax as RolesClaim) to the
+	// claim naming the caller's Movexa TENANT. Defaults to "tenant_id".
+	//
+	// A token whose TenantClaim is absent, empty, or not a string is
+	// REJECTED by internal/api rather than treated as "no tenant": an IdP
+	// that has not been configured to emit this claim must not be able to
+	// hand out cross-tenant access by omission. See Identity.TenantName.
+	TenantClaim string
+
 	// RolesClaim is a dot-separated path to the claim holding the caller's
 	// groups/roles. Providers disagree: Auth0/Okta commonly use a top-level
 	// "roles" or "groups", Keycloak nests them under
@@ -124,6 +133,7 @@ const (
 	EnvOIDCClientID       = "MOVEXA_OIDC_CLIENT_ID"
 	EnvOIDCJWKSURI        = "MOVEXA_OIDC_JWKS_URI"
 	EnvOIDCRolesClaim     = "MOVEXA_OIDC_ROLES_CLAIM"
+	EnvOIDCTenantClaim    = "MOVEXA_OIDC_TENANT_CLAIM"
 	EnvOIDCRoleMap        = "MOVEXA_OIDC_ROLE_MAP"
 	EnvOIDCClockSkew      = "MOVEXA_OIDC_CLOCK_SKEW"
 	EnvOIDCJWKSMinRefresh = "MOVEXA_OIDC_JWKS_MIN_REFRESH"
@@ -137,6 +147,7 @@ const (
 	defaultJWKSMinRefresh = 60 * time.Second
 	defaultOIDCTimeout    = 10 * time.Second
 	defaultRolesClaim     = "roles"
+	defaultTenantClaim    = "tenant_id"
 
 	// maxJWKSBytes caps the JWKS/discovery response we will read. A
 	// compromised or merely broken IdP endpoint streaming gigabytes must not
@@ -178,6 +189,7 @@ func OIDCConfigFromEnv() (cfg OIDCConfig, enabled bool, err error) {
 		ClientID:       envOr(EnvOIDCClientID, ""),
 		JWKSURI:        envOr(EnvOIDCJWKSURI, ""),
 		RolesClaim:     envOr(EnvOIDCRolesClaim, defaultRolesClaim),
+		TenantClaim:    envOr(EnvOIDCTenantClaim, defaultTenantClaim),
 		ClockSkew:      envDurationOr(EnvOIDCClockSkew, defaultClockSkew),
 		JWKSMinRefresh: envDurationOr(EnvOIDCJWKSMinRefresh, defaultJWKSMinRefresh),
 		HTTPTimeout:    defaultOIDCTimeout,
@@ -209,6 +221,9 @@ func NewOIDCVerifier(cfg OIDCConfig) (*OIDCVerifier, error) {
 	}
 	if cfg.RolesClaim == "" {
 		cfg.RolesClaim = defaultRolesClaim
+	}
+	if cfg.TenantClaim == "" {
+		cfg.TenantClaim = defaultTenantClaim
 	}
 	if cfg.ClockSkew <= 0 {
 		cfg.ClockSkew = defaultClockSkew
@@ -243,6 +258,10 @@ func (v *OIDCVerifier) Issuer() string { return v.cfg.Issuer }
 //   - `exp` is present and in the future, `nbf`/`iat` are not in the future
 //     (all within ClockSkew)
 //   - `sub` is non-empty
+//
+// The configured TenantClaim is read into Identity.TenantName but is NOT
+// checked here (this package has no database to check it against);
+// internal/api resolves it and rejects the token if it names no real tenant.
 //
 // Every failure collapses to ErrInvalidCredentials (wrapped with detail for
 // the server's own log) except a JWKS fetch failure, which is
@@ -298,9 +317,22 @@ func (v *OIDCVerifier) Verify(ctx context.Context, rawToken string) (Identity, e
 	if sub == "" {
 		return Identity{}, fmt.Errorf("%w: token has no sub claim", ErrInvalidCredentials)
 	}
+	// The tenant claim is read but NOT validated here: this package cannot
+	// tell a real tenant name from a made-up one without a database. It is
+	// reported as-is, and internal/api rejects the token if it does not
+	// resolve to a real tenant. Taking the first value keeps the
+	// multi-valued/single-valued claim shapes claimStrings already handles
+	// working; a token carrying several tenants is ambiguous and internal/api
+	// would have to pick anyway, so picking the first here is the same
+	// decision made once.
+	var tenantName string
+	if vals := claimStrings(claims, v.cfg.TenantClaim); len(vals) > 0 {
+		tenantName = strings.TrimSpace(vals[0])
+	}
 	return Identity{
-		Subject: sub,
-		Roles:   applyRoleMap(claimStrings(claims, v.cfg.RolesClaim), v.cfg.RoleMap),
+		Subject:    sub,
+		Roles:      applyRoleMap(claimStrings(claims, v.cfg.RolesClaim), v.cfg.RoleMap),
+		TenantName: tenantName,
 	}, nil
 }
 

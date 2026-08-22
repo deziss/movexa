@@ -105,6 +105,19 @@ type LDAPConfig struct {
 	// RoleMap is the group-to-Movexa-role mapping from ParseRoleMap.
 	RoleMap map[string][]string
 
+	// TenantAttr is the attribute on the USER's directory entry whose value
+	// names the caller's Movexa tenant (e.g. "movexaTenant", or a repurposed
+	// "departmentNumber"/"o"). Empty means "do not look for one", in which
+	// case DefaultTenant is the only source.
+	TenantAttr string
+
+	// DefaultTenant is the tenant name used when TenantAttr is unset or the
+	// user's entry does not carry it. Empty means there is no fallback, and a
+	// user with no resolvable tenant is REJECTED by internal/api rather than
+	// admitted tenant-less — an unconfigured directory must not be able to
+	// hand out cross-tenant access by omission.
+	DefaultTenant string
+
 	// StartTLS upgrades a plain ldap:// connection with STARTTLS.
 	StartTLS bool
 
@@ -123,6 +136,8 @@ const (
 	EnvLDAPGroupFilter   = "MOVEXA_LDAP_GROUP_FILTER"
 	EnvLDAPGroupNameAttr = "MOVEXA_LDAP_GROUP_NAME_ATTR"
 	EnvLDAPRoleMap       = "MOVEXA_LDAP_ROLE_MAP"
+	EnvLDAPTenantAttr    = "MOVEXA_LDAP_TENANT_ATTR"
+	EnvLDAPDefaultTenant = "MOVEXA_LDAP_DEFAULT_TENANT"
 	EnvLDAPStartTLS      = "MOVEXA_LDAP_START_TLS"
 	EnvLDAPTimeout       = "MOVEXA_LDAP_TIMEOUT"
 )
@@ -155,6 +170,8 @@ func LDAPConfigFromEnv() (cfg LDAPConfig, enabled bool, err error) {
 		GroupBaseDN:   envOr(EnvLDAPGroupBaseDN, ""),
 		GroupFilter:   envOr(EnvLDAPGroupFilter, defaultGroupFilter),
 		GroupNameAttr: envOr(EnvLDAPGroupNameAttr, defaultGroupNameAttr),
+		TenantAttr:    envOr(EnvLDAPTenantAttr, ""),
+		DefaultTenant: envOr(EnvLDAPDefaultTenant, ""),
 		StartTLS:      strings.EqualFold(envOr(EnvLDAPStartTLS, "false"), "true"),
 		Timeout:       envDurationOr(EnvLDAPTimeout, defaultLDAPTimeout),
 	}
@@ -256,7 +273,7 @@ func (a *LDAPAuthenticator) Authenticate(ctx context.Context, username, password
 		return Identity{}, fmt.Errorf("%w: service bind as %q: %v", ErrUnavailable, a.cfg.BindDN, err)
 	}
 
-	userDN, err := a.findUserDN(conn, username)
+	userDN, tenantName, err := a.findUser(conn, username)
 	if err != nil {
 		return Identity{}, err
 	}
@@ -280,9 +297,17 @@ func (a *LDAPAuthenticator) Authenticate(ctx context.Context, username, password
 		return Identity{}, err
 	}
 
+	if tenantName == "" {
+		tenantName = a.cfg.DefaultTenant
+	}
 	return Identity{
 		Subject: userDN,
 		Roles:   applyRoleMap(groups, a.cfg.RoleMap),
+		// Reported by NAME and deliberately unvalidated here — this package
+		// has no database to check it against. internal/api resolves it and
+		// rejects the login if it names no real tenant, so an empty value
+		// here is a rejected login, never a tenant-less (cross-tenant) one.
+		TenantName: tenantName,
 	}, nil
 }
 
@@ -307,15 +332,28 @@ func bindAsUser(conn ldapConn, userDN, password string) error {
 	return err
 }
 
-// findUserDN searches BaseDN for username and returns its DN.
+// findUser searches BaseDN for username and returns its DN plus the value of
+// cfg.TenantAttr on that entry ("" when TenantAttr is unconfigured or absent
+// from the entry).
+//
+// The tenant attribute is read HERE, off the user's own entry, in the same
+// search that resolves the DN — not in a second lookup and not off the group
+// entries. Two reasons: it is one round trip instead of two, and it means the
+// tenant a caller lands in is a property of the user object the directory
+// administrator controls, not of any group whose membership a user might be
+// able to influence.
 //
 // SizeLimit is 2, not 1, on purpose: with a limit of 1 a filter that matches
 // many users returns the first one and looks like a clean hit, so an
 // over-broad operator filter (or a successful injection past EscapeFilter)
 // would authenticate whoever happens to sort first. Asking for two and
 // rejecting a second result turns that into a visible error.
-func (a *LDAPAuthenticator) findUserDN(conn ldapConn, username string) (string, error) {
+func (a *LDAPAuthenticator) findUser(conn ldapConn, username string) (dn, tenant string, err error) {
 	filter := renderFilter(a.cfg.UserFilter, username)
+	attrs := []string{"dn"}
+	if a.cfg.TenantAttr != "" {
+		attrs = append(attrs, a.cfg.TenantAttr)
+	}
 	res, err := conn.Search(&ldap.SearchRequest{
 		BaseDN:       a.cfg.BaseDN,
 		Scope:        ldap.ScopeWholeSubtree,
@@ -323,27 +361,35 @@ func (a *LDAPAuthenticator) findUserDN(conn ldapConn, username string) (string, 
 		SizeLimit:    2,
 		TimeLimit:    int(a.cfg.Timeout.Seconds()),
 		Filter:       filter,
-		Attributes:   []string{"dn"},
+		Attributes:   attrs,
 	})
 	if err != nil {
 		// A size-limit-exceeded result is data, not an outage: it means the
 		// filter matched more users than we asked for, which is exactly the
 		// ambiguous case below.
 		if ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
-			return "", fmt.Errorf("%w: user filter %s matched more than one entry", ErrInvalidCredentials, filter)
+			return "", "", fmt.Errorf("%w: user filter %s matched more than one entry", ErrInvalidCredentials, filter)
 		}
-		return "", fmt.Errorf("%w: user search in %q: %v", ErrUnavailable, a.cfg.BaseDN, err)
+		return "", "", fmt.Errorf("%w: user search in %q: %v", ErrUnavailable, a.cfg.BaseDN, err)
 	}
 	switch len(res.Entries) {
 	case 1:
-		if res.Entries[0].DN == "" {
-			return "", fmt.Errorf("%w: user search returned an entry with an empty DN", ErrUnavailable)
+		entry := res.Entries[0]
+		if entry.DN == "" {
+			return "", "", fmt.Errorf("%w: user search returned an entry with an empty DN", ErrUnavailable)
 		}
-		return res.Entries[0].DN, nil
+		if a.cfg.TenantAttr != "" {
+			// GetAttributeValue returns "" for an absent attribute, which is
+			// exactly the "fall back to DefaultTenant" signal Authenticate
+			// wants. A multi-valued tenant attribute is ambiguous, so the
+			// first value wins rather than the search failing.
+			tenant = strings.TrimSpace(entry.GetAttributeValue(a.cfg.TenantAttr))
+		}
+		return entry.DN, tenant, nil
 	case 0:
-		return "", fmt.Errorf("%w: no directory entry matches %s", ErrInvalidCredentials, filter)
+		return "", "", fmt.Errorf("%w: no directory entry matches %s", ErrInvalidCredentials, filter)
 	default:
-		return "", fmt.Errorf("%w: %d directory entries match %s; refusing to guess",
+		return "", "", fmt.Errorf("%w: %d directory entries match %s; refusing to guess",
 			ErrInvalidCredentials, len(res.Entries), filter)
 	}
 }

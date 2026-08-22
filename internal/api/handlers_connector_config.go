@@ -31,6 +31,14 @@ type createConnectorConfigRequest struct {
 // (internal/cli/connector_config.go), over the same
 // internal/store.CreateConnectorConfig the CLI calls.
 func (s *Server) handleCreateConnectorConfig(w http.ResponseWriter, r *http.Request) {
+	// writeScopeFor: connector_config.tenant_id is NOT NULL, so this needs a
+	// concrete tenant. Names are unique per (tenant_id, name) now, so two
+	// tenants can each own "prod-s3" and a conflict never reveals that
+	// somebody else already took the name.
+	sc, ok := s.writeScopeFor(w, r)
+	if !ok {
+		return
+	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "read body: %v", err)
@@ -50,19 +58,23 @@ func (s *Server) handleCreateConnectorConfig(w http.ResponseWriter, r *http.Requ
 		config = json.RawMessage("{}")
 	}
 
-	created, err := s.store.CreateConnectorConfig(r.Context(), req.Name, req.Scheme, config, req.SecretRef)
+	created, err := s.store.CreateConnectorConfig(r.Context(), sc, req.Name, req.Scheme, config, req.SecretRef)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "create connector config: %v", err)
+		writeStoreError(w, http.StatusInternalServerError, err, "create connector config: %v", err)
 		return
 	}
-	s.audit(r.Context(), "connector_config.create", created.Name, map[string]any{"scheme": created.Scheme})
+	s.audit(r.Context(), sc, "connector_config.create", created.Name, map[string]any{"scheme": created.Scheme})
 	writeJSON(w, http.StatusCreated, connectorConfigDTOFrom(created))
 }
 
 func (s *Server) handleListConnectorConfigs(w http.ResponseWriter, r *http.Request) {
-	configs, err := s.store.ListConnectorConfigs(r.Context())
+	sc, ok := s.scopeFor(w, r)
+	if !ok {
+		return
+	}
+	configs, err := s.store.ListConnectorConfigs(r.Context(), sc)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list connector configs: %v", err)
+		writeStoreError(w, http.StatusInternalServerError, err, "list connector configs: %v", err)
 		return
 	}
 	dtos := make([]ConnectorConfigDTO, 0, len(configs))
@@ -73,27 +85,39 @@ func (s *Server) handleListConnectorConfigs(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleGetConnectorConfig(w http.ResponseWriter, r *http.Request) {
+	sc, ok := s.scopeFor(w, r)
+	if !ok {
+		return
+	}
 	name := r.PathValue("name")
-	c, err := s.store.GetConnectorConfigByName(r.Context(), name)
+	c, err := s.store.GetConnectorConfigByName(r.Context(), sc, name)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "connector config %q: %v", name, err)
+		// 404 for a name this tenant does not own, identical to a name nobody
+		// owns. A cross-tenant caller naming a config two tenants share gets
+		// 409 instead (writeStoreError maps ErrAmbiguousAcrossTenants) rather
+		// than an arbitrary one of them.
+		writeStoreError(w, http.StatusNotFound, err, "connector config %q: %v", name, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, connectorConfigDTOFrom(c))
 }
 
 func (s *Server) handleDeleteConnectorConfig(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	ok, err := s.store.DeleteConnectorConfig(r.Context(), name)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "delete connector config: %v", err)
+	sc, ok := s.scopeFor(w, r)
+	if !ok {
 		return
 	}
-	if !ok {
+	name := r.PathValue("name")
+	deleted, err := s.store.DeleteConnectorConfig(r.Context(), sc, name)
+	if err != nil {
+		writeStoreError(w, http.StatusInternalServerError, err, "delete connector config: %v", err)
+		return
+	}
+	if !deleted {
 		writeError(w, http.StatusNotFound, "no connector config named %q", name)
 		return
 	}
-	s.audit(r.Context(), "connector_config.delete", name, nil)
+	s.audit(r.Context(), sc, "connector_config.delete", name, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -37,14 +37,14 @@ func runStatus(cmd *cobra.Command, g *Globals, runIDArg string, last, watch bool
 		return fmt.Errorf("specify a run-id or pass --last")
 	}
 	ctx := ctxFor(cmd)
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
 	for {
-		run, err := resolveRun(ctx, s, runIDArg, last)
+		run, err := resolveRun(ctx, s, sc, runIDArg, last)
 		if err != nil {
 			return err
 		}

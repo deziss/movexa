@@ -30,7 +30,9 @@ func runWorker(cmd *cobra.Command, g *Globals, concurrency int) error {
 	ctx := cmd.Context()
 	out := cmd.OutOrStdout()
 
-	s, err := openStore(ctx, g)
+	// Discarded on purpose: a worker drains the shared, tenant-blind queue.
+	// See internal/worker.New and store.Store.ClaimRun.
+	s, _, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}

@@ -63,8 +63,8 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 - [x] Temporal swap-in behind existing `Queue` interface (`internal/queue/temporal.go` TemporalQueue adapter over task queues & activity heartbeats)
 - [x] OIDC (`internal/auth/oidc.go`) — JWKS-verified RS/PS/ES ID tokens with issuer/audience/expiry checks, bounded key-rotation refresh, and configurable group→role mapping. Neither OIDC nor LDAP can grant `admin`; see the package doc.
 - [x] LDAP (`internal/auth/ldap.go`) — bind-as-the-user directory auth with group→role mapping, exposed via `POST /api/v1/auth/login` minting a token the existing JWT path verifies
-- [ ] SAML — deliberately not attempted; the signature-validation path cannot be verified offline here, see `docs/DEFERRED.md`
-- [ ] Multi-tenant isolation — needs a `tenant_id` migration, `sqlc` regeneration, and query scoping across `internal/store`; see `docs/DEFERRED.md`
+- [x] SAML (`internal/auth/saml.go`, routes in `internal/api/handlers_saml.go`) — SP metadata, signed AuthnRequests, and XML-DSig-verified Response/Assertion parsing over `crewjam/saml` + `goxmldsig`, with a SHA-256-or-better algorithm allow-list, single-use `InResponseTo` replay protection, and mandatory audience + bearer-confirmation binding. The earlier "cannot be verified offline" call was wrong: `internal/auth/saml_test.go` runs an in-process IdP (self-signed cert from `crypto/x509`, assertions signed with `goxmldsig`) and includes six XML-Signature-Wrapping scenarios plus a control case. `GET /api/v1/auth/saml/metadata`, `GET .../login`, and `POST .../acs` are registered and tested end-to-end, including tenant resolution via the signed AttributeStatement.
+- [x] Multi-tenant isolation — `tenants` table + `tenant_id` on `jobs`/`connector_config`/`audit_log`, join-through-`jobs.tenant_id` for everything below a job, a fail-closed `store.Scope` on every scoped query, `--tenant`/`movexa tenants`, and OIDC/LDAP/SAML tenant claims. Two named residual gaps (cross-tenant connector-config resolution at connector-open time; pre-auth audit rows filed under the default tenant) — see `docs/DEFERRED.md`
 
 ## Longer-term / exploratory
 

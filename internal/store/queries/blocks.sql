@@ -3,6 +3,19 @@
 -- content-addressed dedup" row): a blocks row means "this destination
 -- already holds these bytes from some prior run to the SAME destination,"
 -- nothing more.
+--
+-- DELIBERATELY NOT TENANT-SCOPED — the only queries here that are not, apart
+-- from runs.sql's ClaimRun. `blocks` has no tenant_id column and these
+-- queries take no tenant argument, on purpose: docs/DEFERRED.md records that
+-- NOTHING in internal/engine's transfer path calls internal/dedup or this
+-- table at all yet (`grep -rl internal/dedup` outside its own tests returns
+-- nothing), so any scoping added here would be unverifiable end-to-end — the
+-- exact "partial implementation that looks like working software" this change
+-- exists to avoid. Whether a shared content-addressed index can be
+-- multi-tenant AT ALL (a hash hit tells you another tenant holds those exact
+-- bytes) is a design question, not a WHERE clause; it is called out in
+-- docs/DEFERRED.md's dedup row and must be settled when dedup is actually
+-- wired into the transfer path.
 
 -- name: GetBlock :one
 -- Looks up a block by content hash to check dedup status before writing it

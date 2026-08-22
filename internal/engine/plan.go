@@ -147,7 +147,7 @@ func (e *Engine) planWithSessions(
 		return PlanResult{}, err
 	}
 
-	if _, err := e.Store.BulkInsertPlanItems(ctx, runID, items); err != nil {
+	if _, err := e.Store.BulkInsertPlanItems(ctx, e.Scope, runID, items); err != nil {
 		return PlanResult{}, fmt.Errorf("engine: persist plan items: %w", err)
 	}
 
@@ -168,7 +168,7 @@ func (e *Engine) planWithSessions(
 		})
 	}
 	if len(seeds) > 0 {
-		if _, err := e.Store.BulkInsertTransferItems(ctx, runID, seeds); err != nil {
+		if _, err := e.Store.BulkInsertTransferItems(ctx, e.Scope, runID, seeds); err != nil {
 			return PlanResult{}, fmt.Errorf("engine: persist transfer items: %w", err)
 		}
 	}
@@ -177,7 +177,7 @@ func (e *Engine) planWithSessions(
 	if err != nil {
 		return PlanResult{}, fmt.Errorf("engine: marshal decision: %w", err)
 	}
-	if _, err := e.Store.SetRunPlanned(ctx, runID, chosen.Name(), decisionJSON, totalBytes, int32(len(seeds))); err != nil {
+	if _, err := e.Store.SetRunPlanned(ctx, e.Scope, runID, chosen.Name(), decisionJSON, totalBytes, int32(len(seeds))); err != nil {
 		return PlanResult{}, fmt.Errorf("engine: set run planned: %w", err)
 	}
 

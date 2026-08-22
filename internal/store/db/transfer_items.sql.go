@@ -9,14 +9,18 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const claimTransferItem = `-- name: ClaimTransferItem :one
 UPDATE transfer_items
 SET status = 'active', updated_at = now()
-WHERE id = (
+WHERE transfer_items.id = (
     SELECT ti.id FROM transfer_items ti
     WHERE ti.run_id = $1 AND ti.status = 'pending'
+      AND ($2::uuid IS NULL
+           OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                      WHERE r.id = ti.run_id AND j.tenant_id = $2))
     ORDER BY ti.id
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -24,11 +28,18 @@ WHERE id = (
 RETURNING id, run_id, src_key, dst_key, size, mode, status, bytes_done, chunk_size, algo, expected_digest, actual_digest, dst_temp, attempts, updated_at
 `
 
+type ClaimTransferItemParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
 // Item dispatcher's SKIP LOCKED claim — see docs/ENGINE.md's Transfer
 // section. Multiple workers/goroutines can call this concurrently against
-// the same run without double-claiming an item.
-func (q *Queries) ClaimTransferItem(ctx context.Context, db DBTX, runID uuid.UUID) (TransferItem, error) {
-	row := db.QueryRow(ctx, claimTransferItem, runID)
+// the same run without double-claiming an item. The tenant guard sits on the
+// inner selector so a wrong-tenant run_id claims nothing at all (rather than
+// locking rows it then refuses).
+func (q *Queries) ClaimTransferItem(ctx context.Context, db DBTX, arg ClaimTransferItemParams) (TransferItem, error) {
+	row := db.QueryRow(ctx, claimTransferItem, arg.RunID, arg.TenantID)
 	var i TransferItem
 	err := row.Scan(
 		&i.ID,
@@ -52,31 +63,45 @@ func (q *Queries) ClaimTransferItem(ctx context.Context, db DBTX, runID uuid.UUI
 
 const completeTransferItem = `-- name: CompleteTransferItem :exec
 UPDATE transfer_items
-SET status = 'done', bytes_done = size, actual_digest = $2, updated_at = now()
-WHERE id = $1
+SET status = 'done', bytes_done = transfer_items.size, actual_digest = $1, updated_at = now()
+WHERE transfer_items.id = $2
+  AND ($3::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $3))
 `
 
 type CompleteTransferItemParams struct {
-	ID           uuid.UUID `json:"id"`
-	ActualDigest []byte    `json:"actual_digest"`
+	ActualDigest []byte      `json:"actual_digest"`
+	ID           uuid.UUID   `json:"id"`
+	TenantID     pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) CompleteTransferItem(ctx context.Context, db DBTX, arg CompleteTransferItemParams) error {
-	_, err := db.Exec(ctx, completeTransferItem, arg.ID, arg.ActualDigest)
+	_, err := db.Exec(ctx, completeTransferItem, arg.ActualDigest, arg.ID, arg.TenantID)
 	return err
 }
 
 const countTransferItemsByStatus = `-- name: CountTransferItemsByStatus :many
-SELECT status, count(*) AS n FROM transfer_items WHERE run_id = $1 GROUP BY status
+SELECT transfer_items.status, count(*) AS n FROM transfer_items
+WHERE transfer_items.run_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $2))
+GROUP BY transfer_items.status
 `
+
+type CountTransferItemsByStatusParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
 
 type CountTransferItemsByStatusRow struct {
 	Status string `json:"status"`
 	N      int64  `json:"n"`
 }
 
-func (q *Queries) CountTransferItemsByStatus(ctx context.Context, db DBTX, runID uuid.UUID) ([]CountTransferItemsByStatusRow, error) {
-	rows, err := db.Query(ctx, countTransferItemsByStatus, runID)
+func (q *Queries) CountTransferItemsByStatus(ctx context.Context, db DBTX, arg CountTransferItemsByStatusParams) ([]CountTransferItemsByStatusRow, error) {
+	rows, err := db.Query(ctx, countTransferItemsByStatus, arg.RunID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -97,21 +122,38 @@ func (q *Queries) CountTransferItemsByStatus(ctx context.Context, db DBTX, runID
 
 const failTransferItem = `-- name: FailTransferItem :exec
 UPDATE transfer_items
-SET status = 'failed', attempts = attempts + 1, updated_at = now()
-WHERE id = $1
+SET status = 'failed', attempts = transfer_items.attempts + 1, updated_at = now()
+WHERE transfer_items.id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $2))
 `
 
-func (q *Queries) FailTransferItem(ctx context.Context, db DBTX, id uuid.UUID) error {
-	_, err := db.Exec(ctx, failTransferItem, id)
+type FailTransferItemParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) FailTransferItem(ctx context.Context, db DBTX, arg FailTransferItemParams) error {
+	_, err := db.Exec(ctx, failTransferItem, arg.ID, arg.TenantID)
 	return err
 }
 
 const getTransferItem = `-- name: GetTransferItem :one
-SELECT id, run_id, src_key, dst_key, size, mode, status, bytes_done, chunk_size, algo, expected_digest, actual_digest, dst_temp, attempts, updated_at FROM transfer_items WHERE id = $1
+SELECT transfer_items.id, transfer_items.run_id, transfer_items.src_key, transfer_items.dst_key, transfer_items.size, transfer_items.mode, transfer_items.status, transfer_items.bytes_done, transfer_items.chunk_size, transfer_items.algo, transfer_items.expected_digest, transfer_items.actual_digest, transfer_items.dst_temp, transfer_items.attempts, transfer_items.updated_at FROM transfer_items
+WHERE transfer_items.id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $2))
 `
 
-func (q *Queries) GetTransferItem(ctx context.Context, db DBTX, id uuid.UUID) (TransferItem, error) {
-	row := db.QueryRow(ctx, getTransferItem, id)
+type GetTransferItemParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) GetTransferItem(ctx context.Context, db DBTX, arg GetTransferItemParams) (TransferItem, error) {
+	row := db.QueryRow(ctx, getTransferItem, arg.ID, arg.TenantID)
 	var i TransferItem
 	err := row.Scan(
 		&i.ID,
@@ -134,21 +176,40 @@ func (q *Queries) GetTransferItem(ctx context.Context, db DBTX, id uuid.UUID) (T
 }
 
 const insertTransferItem = `-- name: InsertTransferItem :one
+
 INSERT INTO transfer_items (run_id, src_key, dst_key, size, mode, status, chunk_size, algo)
-VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
+SELECT $1::uuid, $2::text, $3::text,
+       $4::bigint, $5::text, 'pending',
+       $6::bigint, $7::text
+WHERE ($8::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = $1::uuid AND j.tenant_id = $8))
 RETURNING id, run_id, src_key, dst_key, size, mode, status, bytes_done, chunk_size, algo, expected_digest, actual_digest, dst_temp, attempts, updated_at
 `
 
 type InsertTransferItemParams struct {
-	RunID     uuid.UUID `json:"run_id"`
-	SrcKey    string    `json:"src_key"`
-	DstKey    string    `json:"dst_key"`
-	Size      int64     `json:"size"`
-	Mode      string    `json:"mode"`
-	ChunkSize int64     `json:"chunk_size"`
-	Algo      string    `json:"algo"`
+	RunID     uuid.UUID   `json:"run_id"`
+	SrcKey    string      `json:"src_key"`
+	DstKey    string      `json:"dst_key"`
+	Size      int64       `json:"size"`
+	Mode      string      `json:"mode"`
+	ChunkSize int64       `json:"chunk_size"`
+	Algo      string      `json:"algo"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
+// transfer_items carries no tenant_id: its tenant is jobs.tenant_id, reached
+// via transfer_items.run_id -> runs.job_id -> jobs.id. See runs.sql's header
+// and 000003_tenants.up.sql for why this is a join, not a denormalized copy.
+//
+// Two guard shapes appear below, differing only in what they start from:
+//   - run-keyed queries walk run_id -> jobs
+//   - item-keyed queries walk transfer_items.id -> run_id -> jobs
+//
+// No item id is caller-addressable in Phase 1 (there is no /items/{id} route
+// and no CLI command that accepts one — they are always read out of a run the
+// caller already resolved), but they are scoped anyway: "unreachable today" is
+// exactly the kind of invariant a future route quietly breaks.
 func (q *Queries) InsertTransferItem(ctx context.Context, db DBTX, arg InsertTransferItemParams) (TransferItem, error) {
 	row := db.QueryRow(ctx, insertTransferItem,
 		arg.RunID,
@@ -158,6 +219,7 @@ func (q *Queries) InsertTransferItem(ctx context.Context, db DBTX, arg InsertTra
 		arg.Mode,
 		arg.ChunkSize,
 		arg.Algo,
+		arg.TenantID,
 	)
 	var i TransferItem
 	err := row.Scan(
@@ -181,16 +243,25 @@ func (q *Queries) InsertTransferItem(ctx context.Context, db DBTX, arg InsertTra
 }
 
 const listItemsForResume = `-- name: ListItemsForResume :many
-SELECT id, run_id, src_key, dst_key, size, mode, status, bytes_done, chunk_size, algo, expected_digest, actual_digest, dst_temp, attempts, updated_at FROM transfer_items WHERE run_id = $1 AND status IN ('active', 'verifying')
+SELECT transfer_items.id, transfer_items.run_id, transfer_items.src_key, transfer_items.dst_key, transfer_items.size, transfer_items.mode, transfer_items.status, transfer_items.bytes_done, transfer_items.chunk_size, transfer_items.algo, transfer_items.expected_digest, transfer_items.actual_digest, transfer_items.dst_temp, transfer_items.attempts, transfer_items.updated_at FROM transfer_items
+WHERE transfer_items.run_id = $1 AND transfer_items.status IN ('active', 'verifying')
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $2))
 `
+
+type ListItemsForResumeParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
 
 // The resume reconciliation scan: every item this run left active or
 // verifying when it last stopped. The caller reconciles EACH of these
 // against the real destination (S3 ListParts / local Stat+rehash) before
 // trusting anything here — see docs/adr/0002-dest-as-source-of-truth-resume.md.
 // This query is a starting point, never the final word.
-func (q *Queries) ListItemsForResume(ctx context.Context, db DBTX, runID uuid.UUID) ([]TransferItem, error) {
-	rows, err := db.Query(ctx, listItemsForResume, runID)
+func (q *Queries) ListItemsForResume(ctx context.Context, db DBTX, arg ListItemsForResumeParams) ([]TransferItem, error) {
+	rows, err := db.Query(ctx, listItemsForResume, arg.RunID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -226,11 +297,21 @@ func (q *Queries) ListItemsForResume(ctx context.Context, db DBTX, runID uuid.UU
 }
 
 const listTransferItems = `-- name: ListTransferItems :many
-SELECT id, run_id, src_key, dst_key, size, mode, status, bytes_done, chunk_size, algo, expected_digest, actual_digest, dst_temp, attempts, updated_at FROM transfer_items WHERE run_id = $1 ORDER BY src_key
+SELECT transfer_items.id, transfer_items.run_id, transfer_items.src_key, transfer_items.dst_key, transfer_items.size, transfer_items.mode, transfer_items.status, transfer_items.bytes_done, transfer_items.chunk_size, transfer_items.algo, transfer_items.expected_digest, transfer_items.actual_digest, transfer_items.dst_temp, transfer_items.attempts, transfer_items.updated_at FROM transfer_items
+WHERE transfer_items.run_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $2))
+ORDER BY transfer_items.src_key
 `
 
-func (q *Queries) ListTransferItems(ctx context.Context, db DBTX, runID uuid.UUID) ([]TransferItem, error) {
-	rows, err := db.Query(ctx, listTransferItems, runID)
+type ListTransferItemsParams struct {
+	RunID    uuid.UUID   `json:"run_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) ListTransferItems(ctx context.Context, db DBTX, arg ListTransferItemsParams) ([]TransferItem, error) {
+	rows, err := db.Query(ctx, listTransferItems, arg.RunID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -266,52 +347,80 @@ func (q *Queries) ListTransferItems(ctx context.Context, db DBTX, runID uuid.UUI
 }
 
 const resetTransferItemToPending = `-- name: ResetTransferItemToPending :exec
-UPDATE transfer_items SET status = 'pending', updated_at = now() WHERE id = $1
+UPDATE transfer_items SET status = 'pending', updated_at = now()
+WHERE transfer_items.id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $2))
 `
+
+type ResetTransferItemToPendingParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
 
 // Used by resume/repair to re-enqueue an item (or by verify --repair to
 // retry only the chunks a bad Merkle leaf identified — see chunk_state.sql
 // for the chunk-level equivalent).
-func (q *Queries) ResetTransferItemToPending(ctx context.Context, db DBTX, id uuid.UUID) error {
-	_, err := db.Exec(ctx, resetTransferItemToPending, id)
+func (q *Queries) ResetTransferItemToPending(ctx context.Context, db DBTX, arg ResetTransferItemToPendingParams) error {
+	_, err := db.Exec(ctx, resetTransferItemToPending, arg.ID, arg.TenantID)
 	return err
 }
 
 const setTransferItemDstTemp = `-- name: SetTransferItemDstTemp :exec
-UPDATE transfer_items SET dst_temp = $2, updated_at = now() WHERE id = $1
+UPDATE transfer_items SET dst_temp = $1, updated_at = now()
+WHERE transfer_items.id = $2
+  AND ($3::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $3))
 `
 
 type SetTransferItemDstTempParams struct {
-	ID      uuid.UUID `json:"id"`
-	DstTemp *string   `json:"dst_temp"`
+	DstTemp  *string     `json:"dst_temp"`
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 // Records the resume handle before any bytes move: a `.movexa-partial-<uuid>`
 // path (local/sftp) or an S3 UploadId (multipart).
 func (q *Queries) SetTransferItemDstTemp(ctx context.Context, db DBTX, arg SetTransferItemDstTempParams) error {
-	_, err := db.Exec(ctx, setTransferItemDstTemp, arg.ID, arg.DstTemp)
+	_, err := db.Exec(ctx, setTransferItemDstTemp, arg.DstTemp, arg.ID, arg.TenantID)
 	return err
 }
 
 const setTransferItemVerifying = `-- name: SetTransferItemVerifying :exec
-UPDATE transfer_items SET status = 'verifying', updated_at = now() WHERE id = $1
+UPDATE transfer_items SET status = 'verifying', updated_at = now()
+WHERE transfer_items.id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $2))
 `
 
-func (q *Queries) SetTransferItemVerifying(ctx context.Context, db DBTX, id uuid.UUID) error {
-	_, err := db.Exec(ctx, setTransferItemVerifying, id)
+type SetTransferItemVerifyingParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) SetTransferItemVerifying(ctx context.Context, db DBTX, arg SetTransferItemVerifyingParams) error {
+	_, err := db.Exec(ctx, setTransferItemVerifying, arg.ID, arg.TenantID)
 	return err
 }
 
 const updateTransferItemProgress = `-- name: UpdateTransferItemProgress :exec
-UPDATE transfer_items SET bytes_done = $2, updated_at = now() WHERE id = $1
+UPDATE transfer_items SET bytes_done = $1, updated_at = now()
+WHERE transfer_items.id = $2
+  AND ($3::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.id = r.job_id
+                  WHERE r.id = transfer_items.run_id AND j.tenant_id = $3))
 `
 
 type UpdateTransferItemProgressParams struct {
-	ID        uuid.UUID `json:"id"`
-	BytesDone int64     `json:"bytes_done"`
+	BytesDone int64       `json:"bytes_done"`
+	ID        uuid.UUID   `json:"id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) UpdateTransferItemProgress(ctx context.Context, db DBTX, arg UpdateTransferItemProgressParams) error {
-	_, err := db.Exec(ctx, updateTransferItemProgress, arg.ID, arg.BytesDone)
+	_, err := db.Exec(ctx, updateTransferItemProgress, arg.BytesDone, arg.ID, arg.TenantID)
 	return err
 }

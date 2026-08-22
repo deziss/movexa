@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/deziss/movexa/internal/auth"
+	"github.com/deziss/movexa/internal/store"
 )
 
 // LoginRequest is the body of POST /api/v1/auth/login.
@@ -128,7 +129,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// password-spray shows up in the audit trail. Actor is prefixed
 		// "ldap:" rather than written bare so an unauthenticated attempt can
 		// never be mistaken for a real, resolved DN in the audit log.
-		s.auditAs(r.Context(), "ldap:"+req.Username, "auth.login_failed", req.Username,
+		//
+		// A failed login has no tenant: the directory entry was never
+		// resolved, so no tenant attribute was ever read. store.CrossTenant()
+		// here means "no single tenant", and Server.audit files it under the
+		// default tenant — see auditTenantScope for that tradeoff.
+		s.auditAs(r.Context(), store.CrossTenant(), "ldap:"+req.Username, "auth.login_failed", req.Username,
 			map[string]any{"provider": "ldap", "reason": reasonFor(err)})
 		if auth.IsInvalidCredentials(err) {
 			writeError(w, http.StatusUnauthorized, "invalid credentials")
@@ -139,20 +145,50 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The password was correct, but a token can only be minted for a REAL
+	// tenant. principalFromIdentity resolves identity.TenantName (the
+	// MOVEXA_LDAP_TENANT_ATTR value on the user's entry, or
+	// MOVEXA_LDAP_DEFAULT_TENANT) and errors if it names nothing — which is
+	// the whole point: a directory that has not been told about tenants must
+	// not be able to mint a tenant-less (and therefore, if anything ever
+	// mishandled it, cross-tenant) credential.
+	//
+	// 403, not 401: the credential WAS valid. Telling the operator that is
+	// not an oracle — the caller already proved they own the password — and
+	// "invalid credentials" would send them hunting the wrong bug. The
+	// tenant name itself stays in the server log, not the response.
+	principal, err := s.principalFromIdentity(r.Context(), identity)
+	if err != nil {
+		log.Printf("api: LDAP login for %q authenticated but resolved no tenant: %v", identity.Subject, err)
+		s.auditAs(r.Context(), store.CrossTenant(), identity.Subject, "auth.login_failed", identity.Subject,
+			map[string]any{"provider": "ldap", "reason": "tenant_unresolved"})
+		writeError(w, http.StatusForbidden,
+			"your directory entry does not name a known Movexa tenant; ask an operator to check %s / %s",
+			auth.EnvLDAPTenantAttr, auth.EnvLDAPDefaultTenant)
+		return
+	}
+	tenantID := *principal.TenantID
+	loginScope := store.ForTenant(tenantID)
+
 	now := time.Now()
 	expiresAt := now.Add(s.ldapTokenTTL)
 	roles := identity.Roles
 	if roles == nil {
 		roles = []string{}
 	}
+	// tenant_id is a mandatory claim on every token this server mints. Auth's
+	// HMAC branch reads it back, and refuses a token that lacks it unless the
+	// operator explicitly enabled MOVEXA_JWT_ALLOW_DEFAULT_TENANT — so a
+	// token minted here is never the reason a tenant-less credential exists.
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"iss":   localJWTIssuer,
-		"sub":   identity.Subject,
-		"roles": roles,
-		"iat":   now.Unix(),
-		"nbf":   now.Unix(),
-		"exp":   expiresAt.Unix(),
-		"jti":   uuid.NewString(),
+		"iss":       localJWTIssuer,
+		"sub":       identity.Subject,
+		"roles":     roles,
+		"tenant_id": tenantID.String(),
+		"iat":       now.Unix(),
+		"nbf":       now.Unix(),
+		"exp":       expiresAt.Unix(),
+		"jti":       uuid.NewString(),
 	}).SignedString([]byte(s.jwtSecret))
 	if err != nil {
 		log.Printf("api: sign login token for %q: %v", identity.Subject, err)
@@ -160,9 +196,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.auditAs(r.Context(), identity.Subject, "auth.login", identity.Subject, map[string]any{
+	s.auditAs(r.Context(), loginScope, identity.Subject, "auth.login", identity.Subject, map[string]any{
 		"provider":   "ldap",
 		"roles":      roles,
+		"tenant_id":  tenantID.String(),
 		"expires_at": expiresAt.UTC().Format(time.RFC3339),
 	})
 	writeJSON(w, http.StatusOK, LoginResponse{
@@ -179,8 +216,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // identity is the *result* of the handler rather than an input to it. Plain
 // audit() reads the actor out of the context, which on this unauthenticated
 // route would always be "unknown".
-func (s *Server) auditAs(ctx context.Context, actor, action, target string, meta map[string]any) {
-	s.audit(context.WithValue(ctx, principalContextKey, Principal{Sub: actor}), action, target, meta)
+//
+// sc is passed explicitly for the same reason: the synthetic Principal below
+// carries no TenantID, and inferring one from it would mean inventing a
+// tenant for an event that may not have one (a failed login). Callers pass
+// store.CrossTenant() for that case and let Server.audit's default-tenant
+// fallback decide where it lands.
+func (s *Server) auditAs(ctx context.Context, sc store.Scope, actor, action, target string, meta map[string]any) {
+	s.audit(context.WithValue(ctx, principalContextKey, Principal{Sub: actor}), sc, action, target, meta)
 }
 
 // reasonFor reduces an internal/auth error to a coarse, non-oracle label for
@@ -236,6 +279,20 @@ func (s *Server) configureIdentityProviders() {
 		} else {
 			s.ldap = authenticator
 			log.Printf("api: LDAP login enabled at %s against %s", loginPath, cfg.URL)
+		}
+	}
+
+	if cfg, enabled, err := auth.SAMLConfigFromEnv(); enabled {
+		provider, buildErr := (*auth.SAMLProvider)(nil), err
+		if buildErr == nil {
+			provider, buildErr = auth.NewSAMLProvider(cfg)
+		}
+		if buildErr != nil {
+			log.Printf("api: SAML is configured but unusable, %s will be REFUSED: %v", samlACSPath, buildErr)
+		} else {
+			s.saml = provider
+			log.Printf("api: SAML enabled for SP %s against IdP %s (ACS %s)",
+				provider.EntityID(), provider.IDPEntityID(), provider.ACSURL())
 		}
 	}
 

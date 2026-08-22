@@ -42,6 +42,12 @@ additional restrictions beyond what is stated here.
   asn1-ber (github.com/go-asn1-ber/asn1-ber)           MIT
   go-ntlmssp (github.com/Azure/go-ntlmssp)             MIT
 
+  crewjam/saml (github.com/crewjam/saml)               BSD 2-Clause
+  goxmldsig (github.com/russellhaering/goxmldsig)      Apache License 2.0
+  etree (github.com/beevik/etree)                      BSD 2-Clause
+  xml-roundtrip-validator (github.com/mattermost/xml-roundtrip-validator)  Apache License 2.0
+  clockwork (github.com/jonboulle/clockwork)           Apache License 2.0
+
   rclone (github.com/rclone/rclone)                    MIT
   Azure SDK for Go (github.com/Azure/azure-sdk-for-go/sdk/*)  MIT
   MSAL for Go (github.com/AzureAD/microsoft-authentication-library-for-go)  MIT
@@ -57,6 +63,26 @@ additional restrictions beyond what is stated here.
   alongside it adds no dependency at all: it reuses golang-jwt/jwt/v5
   (already listed above) plus encoding/json, math/big and crypto/{rsa,ecdsa}
   from the standard library for JWKS parsing.
+
+  crewjam/saml is the SAML 2.0 Service Provider behind internal/auth's SAML
+  provider (Phase 7 enterprise auth): AuthnRequest generation, SP metadata,
+  and Response/Assertion parsing. It delegates the actual XML-DSig
+  verification to goxmldsig, which brings etree (a pure-Go XML tree, needed
+  because encoding/xml cannot round-trip a document faithfully enough to
+  canonicalize it) and clockwork (the clock abstraction goxmldsig uses for
+  certificate-validity checks). xml-roundtrip-validator rejects documents
+  Go's encoding/xml would parse differently on a second pass — the
+  CVE-2020-7711 class, and the primitive XML Signature Wrapping attacks are
+  built from. None of the five requires cgo.
+
+  A licence note, since it is easy to get wrong: crewjam/saml is BSD
+  2-Clause, not Apache-2.0 — verified against the LICENSE file in the module
+  cache (Copyright 2015, Ross Kinder). etree is likewise BSD 2-Clause. Only
+  the root `saml` package and its `logger`/`xmlenc` subpackages are imported;
+  `saml/samlsp` deliberately is not, because it would link golang-jwt/jwt/v4
+  alongside the v5 this repo already uses, purely for a cookie-session helper
+  Movexa does not use. internal/auth parses IdP metadata itself instead (see
+  ParseIDPMetadata).
 
   All of the above are permissive licenses (Apache-2.0 / MIT / BSD / ISC),
   or — in HCL's case — the Mozilla Public License 2.0, a weak/file-level

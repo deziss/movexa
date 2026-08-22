@@ -103,8 +103,16 @@ func (q *PostgresQueue) Claim(ctx context.Context, workerID string) (db.Run, err
 // RenewLease implements Queue by delegating directly to Store.RenewLease —
 // its return semantics (false = fencing rejected the renewal, no error) are
 // already exactly what Queue documents.
+//
+// store.CrossTenant() is correct and deliberate here, for the same reason
+// Claim above is unscoped: this is the SHARED work queue, and a lease renewal
+// is the continuation of a claim this queue already made without regard to
+// tenant. A tenant-scoped renewal would be strictly worse than useless — the
+// worker holding the lease has no tenant identity to scope with, so it would
+// simply fail the fencing check and abandon a run mid-transfer. Per-tenant
+// worker pools are a separate feature (see docs/DEFERRED.md).
 func (q *PostgresQueue) RenewLease(ctx context.Context, runID uuid.UUID, workerID string) (bool, error) {
-	return q.Store.RenewLease(ctx, runID, workerID)
+	return q.Store.RenewLease(ctx, store.CrossTenant(), runID, workerID)
 }
 
 // compile-time assertion that PostgresQueue satisfies Queue.

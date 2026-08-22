@@ -47,9 +47,10 @@ func TestResumeReVerifiesRatherThanTrustingCheckpoints(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(ctx, runID, jobSpec)
 	if err != nil {
@@ -58,7 +59,7 @@ func TestResumeReVerifiesRatherThanTrustingCheckpoints(t *testing.T) {
 	defer result.Src.Close()
 	defer result.Dst.Close()
 
-	items, err := s.ListTransferItems(ctx, runID)
+	items, err := s.ListTransferItems(ctx, sc, runID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ListTransferItems: err=%v len=%d, want 1 chunked item", err, len(items))
 	}
@@ -98,12 +99,12 @@ func TestResumeReVerifiesRatherThanTrustingCheckpoints(t *testing.T) {
 		t.Fatalf("close partial: %v", err)
 	}
 
-	if err := s.InitChunkStates(ctx, item.ID, allSeeds(plans)); err != nil {
+	if err := s.InitChunkStates(ctx, sc, item.ID, allSeeds(plans)); err != nil {
 		t.Fatalf("InitChunkStates: %v", err)
 	}
 	bogusDigest2 := append([]byte(nil), realDigest2...)
 	bogusDigest2[0] ^= 0xFF // ...but the CHECKPOINTED digest for chunk 2 is wrong.
-	if err := s.UpsertChunkStates(ctx, []store.ChunkUpdate{
+	if err := s.UpsertChunkStates(ctx, sc, []store.ChunkUpdate{
 		{ItemID: item.ID, PartNum: int32(plans[0].PartNum), Offset: plans[0].Offset, Length: plans[0].Length, Status: movexatypes.ChunkDone, Digest: realDigest1, ETag: ""},
 		{ItemID: item.ID, PartNum: int32(plans[1].PartNum), Offset: plans[1].Offset, Length: plans[1].Length, Status: movexatypes.ChunkDone, Digest: bogusDigest2, ETag: ""},
 	}); err != nil {
@@ -113,7 +114,7 @@ func TestResumeReVerifiesRatherThanTrustingCheckpoints(t *testing.T) {
 	// Force the item into exactly the state a crash mid-transfer leaves it
 	// in: active status, dst_temp recorded, but the run never got as far as
 	// CompleteTransferItem.
-	if err := s.SetTransferItemDstTemp(ctx, item.ID, partialPath); err != nil {
+	if err := s.SetTransferItemDstTemp(ctx, sc, item.ID, partialPath); err != nil {
 		t.Fatalf("SetTransferItemDstTemp: %v", err)
 	}
 	if _, err := s.Pool().Exec(ctx, `UPDATE transfer_items SET status = 'active' WHERE id = $1`, item.ID); err != nil {
@@ -135,7 +136,7 @@ func TestResumeReVerifiesRatherThanTrustingCheckpoints(t *testing.T) {
 		t.Fatal("resumed transfer's final content does not match source byte-for-byte — a corrupted/falsely-checkpointed chunk was NOT caught")
 	}
 
-	final, err := s.GetTransferItem(ctx, item.ID)
+	final, err := s.GetTransferItem(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("GetTransferItem: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestResumeReVerifiesRatherThanTrustingCheckpoints(t *testing.T) {
 	// itself — that's the caller's decision (see internal/cli/resume.go,
 	// which combines Resume's and VerifyRun's outcomes before calling
 	// SetRunStatus). What Resume DOES own is progress accounting.
-	run, err := s.GetRun(ctx, runID)
+	run, err := s.GetRun(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
@@ -170,9 +171,10 @@ func TestResumeRestartsWholeItemFully(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(ctx, runID, jobSpec)
 	if err != nil {
@@ -181,7 +183,7 @@ func TestResumeRestartsWholeItemFully(t *testing.T) {
 	defer result.Src.Close()
 	defer result.Dst.Close()
 
-	items, err := s.ListTransferItems(ctx, runID)
+	items, err := s.ListTransferItems(ctx, sc, runID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ListTransferItems: err=%v len=%d", err, len(items))
 	}

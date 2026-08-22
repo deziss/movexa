@@ -82,13 +82,13 @@ func runAuth(cmd *cobra.Command, g *Globals, provider, configName string) error 
 		return err
 	}
 
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	if _, err := s.SetConnectorConfigOAuthToken(ctx, configName, []byte(token)); err != nil {
+	if _, err := s.SetConnectorConfigOAuthToken(ctx, sc, configName, []byte(token)); err != nil {
 		return fmt.Errorf("save token to connector config %q (does it exist? see `movexa connectors config add %s --scheme %s ...`): %w", configName, configName, provider, err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "authorized %s; token saved to connector config %q\n", provider, configName)

@@ -23,13 +23,13 @@ func newJobsCmd(g *Globals) *cobra.Command {
 
 func runJobsList(cmd *cobra.Command, g *Globals) error {
 	ctx := ctxFor(cmd)
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	jobs, err := s.ListJobs(ctx)
+	jobs, err := s.ListJobs(ctx, sc)
 	if err != nil {
 		return fmt.Errorf("list jobs: %w", err)
 	}
@@ -53,13 +53,13 @@ func runJobsGet(cmd *cobra.Command, g *Globals, idArg string) error {
 	if err != nil {
 		return fmt.Errorf("invalid job id %q: %w", idArg, err)
 	}
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	job, err := s.GetJob(ctx, id)
+	job, err := s.GetJob(ctx, sc, id)
 	if err != nil {
 		return fmt.Errorf("get job: %w", err)
 	}
@@ -78,13 +78,13 @@ func runJobsRm(cmd *cobra.Command, g *Globals, idArg string) error {
 	if err != nil {
 		return fmt.Errorf("invalid job id %q: %w", idArg, err)
 	}
-	s, err := openStore(ctx, g)
+	s, sc, err := openStore(ctx, g)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
-	ok, err := s.DeleteJob(ctx, id)
+	ok, err := s.DeleteJob(ctx, sc, id)
 	if err != nil {
 		return fmt.Errorf("delete job: %w", err)
 	}

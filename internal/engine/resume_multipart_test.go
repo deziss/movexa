@@ -75,9 +75,10 @@ func TestResumeReconcilesMultipartUploadViaListParts(t *testing.T) {
 	}
 
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(ctx, runID, jobSpec)
 	if err != nil {
@@ -95,7 +96,7 @@ func TestResumeReconcilesMultipartUploadViaListParts(t *testing.T) {
 		t.Skipf("no reachable test MinIO at %s (bucket %s): %v", endpoint, bucket, err)
 	}
 
-	items, err := s.ListTransferItems(ctx, runID)
+	items, err := s.ListTransferItems(ctx, sc, runID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ListTransferItems: err=%v len=%d, want 1 multipart item", err, len(items))
 	}
@@ -135,7 +136,7 @@ func TestResumeReconcilesMultipartUploadViaListParts(t *testing.T) {
 	// transport.CheckpointSink.SetUploadID's doc comment) — this test
 	// exercises reconcileMultipartItem's read side, not the write side
 	// (transports/multipart's own success path already covers that).
-	if err := s.SetTransferItemDstTemp(ctx, item.ID, uploadID); err != nil {
+	if err := s.SetTransferItemDstTemp(ctx, sc, item.ID, uploadID); err != nil {
 		t.Fatalf("SetTransferItemDstTemp: %v", err)
 	}
 	if _, err := s.Pool().Exec(ctx, `UPDATE transfer_items SET status = 'active' WHERE id = $1`, item.ID); err != nil {
@@ -171,7 +172,7 @@ func TestResumeReconcilesMultipartUploadViaListParts(t *testing.T) {
 	}
 	_ = uploadedETag
 
-	final, err := s.GetTransferItem(ctx, item.ID)
+	final, err := s.GetTransferItem(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("GetTransferItem: %v", err)
 	}

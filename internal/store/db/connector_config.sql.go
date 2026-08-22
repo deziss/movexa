@@ -7,23 +7,41 @@ package db
 
 import (
 	"context"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createConnectorConfig = `-- name: CreateConnectorConfig :one
-INSERT INTO connector_config (name, scheme, config, secret_ref)
-VALUES ($1, $2, $3, $4)
-RETURNING id, name, scheme, config, secret_ref, oauth_token
+
+INSERT INTO connector_config (tenant_id, name, scheme, config, secret_ref)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, name, scheme, config, secret_ref, oauth_token, tenant_id
 `
 
 type CreateConnectorConfigParams struct {
-	Name      string  `json:"name"`
-	Scheme    string  `json:"scheme"`
-	Config    []byte  `json:"config"`
-	SecretRef *string `json:"secret_ref"`
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Name      string    `json:"name"`
+	Scheme    string    `json:"scheme"`
+	Config    []byte    `json:"config"`
+	SecretRef *string   `json:"secret_ref"`
 }
 
+// connector_config carries tenant_id directly (one of the three tables that
+// do; see 000003_tenants.up.sql). `name` is UNIQUE per (tenant_id, name), not
+// globally: two tenants must be able to each own a config called "prod-s3",
+// and a global unique constraint also leaks — an INSERT failing on conflict
+// tells the caller somebody else already holds that name.
+//
+// Consequence of per-tenant names: a by-name lookup under a CROSS-TENANT
+// scope can legitimately match more than one row, so the three by-name
+// queries below are :many and internal/store rejects an ambiguous match
+// rather than silently picking one. See Store.GetConnectorConfigByName.
+// tenant_id is a required argument, not a nullable guard: a connector config
+// must be created IN some tenant.
 func (q *Queries) CreateConnectorConfig(ctx context.Context, db DBTX, arg CreateConnectorConfigParams) (ConnectorConfig, error) {
 	row := db.QueryRow(ctx, createConnectorConfig,
+		arg.TenantID,
 		arg.Name,
 		arg.Scheme,
 		arg.Config,
@@ -37,46 +55,48 @@ func (q *Queries) CreateConnectorConfig(ctx context.Context, db DBTX, arg Create
 		&i.Config,
 		&i.SecretRef,
 		&i.OauthToken,
+		&i.TenantID,
 	)
 	return i, err
 }
 
 const deleteConnectorConfig = `-- name: DeleteConnectorConfig :execrows
-DELETE FROM connector_config WHERE name = $1
+DELETE FROM connector_config
+WHERE name = $1
+  AND ($2::uuid IS NULL OR tenant_id = $2)
 `
 
-func (q *Queries) DeleteConnectorConfig(ctx context.Context, db DBTX, name string) (int64, error) {
-	result, err := db.Exec(ctx, deleteConnectorConfig, name)
+type DeleteConnectorConfigParams struct {
+	Name     string      `json:"name"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) DeleteConnectorConfig(ctx context.Context, db DBTX, arg DeleteConnectorConfigParams) (int64, error) {
+	result, err := db.Exec(ctx, deleteConnectorConfig, arg.Name, arg.TenantID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
 }
 
-const getConnectorConfigByName = `-- name: GetConnectorConfigByName :one
-SELECT id, name, scheme, config, secret_ref, oauth_token FROM connector_config WHERE name = $1
+const getConnectorConfigByName = `-- name: GetConnectorConfigByName :many
+SELECT id, name, scheme, config, secret_ref, oauth_token, tenant_id FROM connector_config
+WHERE name = $1
+  AND ($2::uuid IS NULL OR tenant_id = $2)
+ORDER BY tenant_id
 `
 
-func (q *Queries) GetConnectorConfigByName(ctx context.Context, db DBTX, name string) (ConnectorConfig, error) {
-	row := db.QueryRow(ctx, getConnectorConfigByName, name)
-	var i ConnectorConfig
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Scheme,
-		&i.Config,
-		&i.SecretRef,
-		&i.OauthToken,
-	)
-	return i, err
+type GetConnectorConfigByNameParams struct {
+	Name     string      `json:"name"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
-const listConnectorConfigs = `-- name: ListConnectorConfigs :many
-SELECT id, name, scheme, config, secret_ref, oauth_token FROM connector_config ORDER BY name
-`
-
-func (q *Queries) ListConnectorConfigs(ctx context.Context, db DBTX) ([]ConnectorConfig, error) {
-	rows, err := db.Query(ctx, listConnectorConfigs)
+// :many, not :one — see this file's header. Under a concrete tenant scope the
+// UNIQUE (tenant_id, name) constraint guarantees at most one row, so the
+// store wrapper's "exactly one" check is a no-op there; it only bites for a
+// cross-tenant (super-admin) lookup of a name two tenants both use.
+func (q *Queries) GetConnectorConfigByName(ctx context.Context, db DBTX, arg GetConnectorConfigByNameParams) ([]ConnectorConfig, error) {
+	rows, err := db.Query(ctx, getConnectorConfigByName, arg.Name, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +111,7 @@ func (q *Queries) ListConnectorConfigs(ctx context.Context, db DBTX) ([]Connecto
 			&i.Config,
 			&i.SecretRef,
 			&i.OauthToken,
+			&i.TenantID,
 		); err != nil {
 			return nil, err
 		}
@@ -102,14 +123,51 @@ func (q *Queries) ListConnectorConfigs(ctx context.Context, db DBTX) ([]Connecto
 	return items, nil
 }
 
-const setConnectorConfigOAuthToken = `-- name: SetConnectorConfigOAuthToken :one
-UPDATE connector_config SET oauth_token = $2 WHERE name = $1
-RETURNING id, name, scheme, config, secret_ref, oauth_token
+const listConnectorConfigs = `-- name: ListConnectorConfigs :many
+SELECT id, name, scheme, config, secret_ref, oauth_token, tenant_id FROM connector_config
+WHERE ($1::uuid IS NULL OR tenant_id = $1)
+ORDER BY name
+`
+
+func (q *Queries) ListConnectorConfigs(ctx context.Context, db DBTX, tenantID pgtype.UUID) ([]ConnectorConfig, error) {
+	rows, err := db.Query(ctx, listConnectorConfigs, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConnectorConfig
+	for rows.Next() {
+		var i ConnectorConfig
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Scheme,
+			&i.Config,
+			&i.SecretRef,
+			&i.OauthToken,
+			&i.TenantID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setConnectorConfigOAuthToken = `-- name: SetConnectorConfigOAuthToken :many
+UPDATE connector_config SET oauth_token = $1
+WHERE name = $2
+  AND ($3::uuid IS NULL OR tenant_id = $3)
+RETURNING id, name, scheme, config, secret_ref, oauth_token, tenant_id
 `
 
 type SetConnectorConfigOAuthTokenParams struct {
-	Name       string `json:"name"`
-	OauthToken []byte `json:"oauth_token"`
+	OauthToken []byte      `json:"oauth_token"`
+	Name       string      `json:"name"`
+	TenantID   pgtype.UUID `json:"tenant_id"`
 }
 
 // Sets/replaces the whole oauth_token blob — the write path
@@ -117,16 +175,39 @@ type SetConnectorConfigOAuthTokenParams struct {
 // refresh, and movexa auth's initial-authorization path uses to store the
 // first token. Always a full replace, never a merge: rclone's own token
 // JSON is the single source of truth for these fields.
-func (q *Queries) SetConnectorConfigOAuthToken(ctx context.Context, db DBTX, arg SetConnectorConfigOAuthTokenParams) (ConnectorConfig, error) {
-	row := db.QueryRow(ctx, setConnectorConfigOAuthToken, arg.Name, arg.OauthToken)
-	var i ConnectorConfig
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Scheme,
-		&i.Config,
-		&i.SecretRef,
-		&i.OauthToken,
-	)
-	return i, err
+//
+// :many for the same reason as GetConnectorConfigByName, and here it matters
+// more: under a cross-tenant scope a name two tenants share would otherwise
+// overwrite BOTH tenants' tokens from one call. The store wrapper refuses an
+// ambiguous match, and Postgres has already rolled the statement back by the
+// time it does (the wrapper runs it inside no explicit transaction, so the
+// refusal is reported after the fact — see Store.SetConnectorConfigOAuthToken,
+// which runs it in an explicit transaction precisely so an ambiguous match
+// writes nothing).
+func (q *Queries) SetConnectorConfigOAuthToken(ctx context.Context, db DBTX, arg SetConnectorConfigOAuthTokenParams) ([]ConnectorConfig, error) {
+	rows, err := db.Query(ctx, setConnectorConfigOAuthToken, arg.OauthToken, arg.Name, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConnectorConfig
+	for rows.Next() {
+		var i ConnectorConfig
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Scheme,
+			&i.Config,
+			&i.SecretRef,
+			&i.OauthToken,
+			&i.TenantID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -9,23 +9,42 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createJob = `-- name: CreateJob :one
-INSERT INTO jobs (name, spec, schedule, created_by)
-VALUES ($1, $2, $3, $4)
-RETURNING id, name, spec, schedule, created_at, created_by
+
+INSERT INTO jobs (tenant_id, name, spec, schedule, created_by)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, name, spec, schedule, created_at, created_by, tenant_id
 `
 
 type CreateJobParams struct {
-	Name      string  `json:"name"`
-	Spec      []byte  `json:"spec"`
-	Schedule  *string `json:"schedule"`
-	CreatedBy *string `json:"created_by"`
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Name      string    `json:"name"`
+	Spec      []byte    `json:"spec"`
+	Schedule  *string   `json:"schedule"`
+	CreatedBy *string   `json:"created_by"`
 }
 
+// jobs is one of the three tables carrying tenant_id directly (the others are
+// connector_config and audit_log) -- it has no natural parent to derive one
+// from. Everything below a job (runs, plan_items, transfer_items, chunk_state,
+// verifications) reaches its tenant by joining back to jobs.tenant_id; see
+// runs.sql and 000003_tenants.up.sql for why that is a join and not a
+// denormalized copy.
+//
+// The `sqlc.narg('tenant_id') IS NULL OR ...` shape below is the one tenant
+// guard used throughout this directory. NULL means "cross-tenant", which
+// internal/store.Store only ever passes for an explicitly-constructed
+// store.CrossTenant() scope -- the zero store.Scope is rejected before any SQL
+// runs, so a forgotten scope can never arrive here as NULL. See
+// internal/store/store.go's Scope type.
+// tenant_id is a required argument, not a nullable guard: a job must be
+// created IN some tenant. There is no such thing as a cross-tenant job.
 func (q *Queries) CreateJob(ctx context.Context, db DBTX, arg CreateJobParams) (Job, error) {
 	row := db.QueryRow(ctx, createJob,
+		arg.TenantID,
 		arg.Name,
 		arg.Spec,
 		arg.Schedule,
@@ -39,16 +58,24 @@ func (q *Queries) CreateJob(ctx context.Context, db DBTX, arg CreateJobParams) (
 		&i.Schedule,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.TenantID,
 	)
 	return i, err
 }
 
 const deleteJob = `-- name: DeleteJob :execrows
-DELETE FROM jobs WHERE id = $1
+DELETE FROM jobs
+WHERE id = $1
+  AND ($2::uuid IS NULL OR tenant_id = $2)
 `
 
-func (q *Queries) DeleteJob(ctx context.Context, db DBTX, id uuid.UUID) (int64, error) {
-	result, err := db.Exec(ctx, deleteJob, id)
+type DeleteJobParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) DeleteJob(ctx context.Context, db DBTX, arg DeleteJobParams) (int64, error) {
+	result, err := db.Exec(ctx, deleteJob, arg.ID, arg.TenantID)
 	if err != nil {
 		return 0, err
 	}
@@ -56,11 +83,22 @@ func (q *Queries) DeleteJob(ctx context.Context, db DBTX, id uuid.UUID) (int64, 
 }
 
 const getJob = `-- name: GetJob :one
-SELECT id, name, spec, schedule, created_at, created_by FROM jobs WHERE id = $1
+SELECT id, name, spec, schedule, created_at, created_by, tenant_id FROM jobs
+WHERE id = $1
+  AND ($2::uuid IS NULL OR tenant_id = $2)
 `
 
-func (q *Queries) GetJob(ctx context.Context, db DBTX, id uuid.UUID) (Job, error) {
-	row := db.QueryRow(ctx, getJob, id)
+type GetJobParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// A job that exists in another tenant returns zero rows here, i.e. exactly
+// the same pgx.ErrNoRows a nonexistent id returns. That identical outcome is
+// the point: distinguishing "wrong tenant" from "no such job" would tell a
+// caller that a given UUID belongs to somebody else's tenant.
+func (q *Queries) GetJob(ctx context.Context, db DBTX, arg GetJobParams) (Job, error) {
+	row := db.QueryRow(ctx, getJob, arg.ID, arg.TenantID)
 	var i Job
 	err := row.Scan(
 		&i.ID,
@@ -69,16 +107,19 @@ func (q *Queries) GetJob(ctx context.Context, db DBTX, id uuid.UUID) (Job, error
 		&i.Schedule,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.TenantID,
 	)
 	return i, err
 }
 
 const listJobs = `-- name: ListJobs :many
-SELECT id, name, spec, schedule, created_at, created_by FROM jobs ORDER BY created_at DESC
+SELECT id, name, spec, schedule, created_at, created_by, tenant_id FROM jobs
+WHERE ($1::uuid IS NULL OR tenant_id = $1)
+ORDER BY created_at DESC
 `
 
-func (q *Queries) ListJobs(ctx context.Context, db DBTX) ([]Job, error) {
-	rows, err := db.Query(ctx, listJobs)
+func (q *Queries) ListJobs(ctx context.Context, db DBTX, tenantID pgtype.UUID) ([]Job, error) {
+	rows, err := db.Query(ctx, listJobs, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -93,6 +134,7 @@ func (q *Queries) ListJobs(ctx context.Context, db DBTX) ([]Job, error) {
 			&i.Schedule,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.TenantID,
 		); err != nil {
 			return nil, err
 		}
@@ -106,24 +148,30 @@ func (q *Queries) ListJobs(ctx context.Context, db DBTX) ([]Job, error) {
 
 const updateJob = `-- name: UpdateJob :one
 UPDATE jobs
-SET name = $2, spec = $3, schedule = $4
-WHERE id = $1
-RETURNING id, name, spec, schedule, created_at, created_by
+SET name = $1, spec = $2, schedule = $3
+WHERE id = $4
+  AND ($5::uuid IS NULL OR tenant_id = $5)
+RETURNING id, name, spec, schedule, created_at, created_by, tenant_id
 `
 
 type UpdateJobParams struct {
-	ID       uuid.UUID `json:"id"`
-	Name     string    `json:"name"`
-	Spec     []byte    `json:"spec"`
-	Schedule *string   `json:"schedule"`
+	Name     string      `json:"name"`
+	Spec     []byte      `json:"spec"`
+	Schedule *string     `json:"schedule"`
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
+// tenant_id is deliberately NOT settable here: a job never moves between
+// tenants, and an UPDATE that could rewrite it would turn "edit my job" into
+// "hand my job to another tenant" (or, worse, "claim theirs").
 func (q *Queries) UpdateJob(ctx context.Context, db DBTX, arg UpdateJobParams) (Job, error) {
 	row := db.QueryRow(ctx, updateJob,
-		arg.ID,
 		arg.Name,
 		arg.Spec,
 		arg.Schedule,
+		arg.ID,
+		arg.TenantID,
 	)
 	var i Job
 	err := row.Scan(
@@ -133,6 +181,7 @@ func (q *Queries) UpdateJob(ctx context.Context, db DBTX, arg UpdateJobParams) (
 		&i.Schedule,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.TenantID,
 	)
 	return i, err
 }

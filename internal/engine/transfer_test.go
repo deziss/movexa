@@ -16,9 +16,10 @@ import (
 func planAndTransfer(t *testing.T, jobSpec movexatypes.JobSpec) (*engine.Engine, engine.PlanResult) {
 	t.Helper()
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
 
-	e := engine.New(s)
+	e := engine.NewScoped(s, sc)
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -63,8 +64,9 @@ func TestTransferMarksItemsDoneWithDigest(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -77,7 +79,7 @@ func TestTransferMarksItemsDoneWithDigest(t *testing.T) {
 		t.Fatalf("Transfer: %v", err)
 	}
 
-	items, err := s.ListTransferItems(context.Background(), runID)
+	items, err := s.ListTransferItems(context.Background(), sc, runID)
 	if err != nil {
 		t.Fatalf("ListTransferItems: %v", err)
 	}
@@ -94,7 +96,7 @@ func TestTransferMarksItemsDoneWithDigest(t *testing.T) {
 		t.Fatalf("BytesDone = %d, want %d (== Size)", items[0].BytesDone, items[0].Size)
 	}
 
-	run, err := s.GetRun(context.Background(), runID)
+	run, err := s.GetRun(context.Background(), sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
@@ -119,8 +121,9 @@ func TestTransferChunkedLargeFileEndToEnd(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -146,7 +149,7 @@ func TestTransferChunkedLargeFileEndToEnd(t *testing.T) {
 		t.Fatal("dest content does not match source byte-for-byte")
 	}
 
-	items, err := s.ListTransferItems(context.Background(), runID)
+	items, err := s.ListTransferItems(context.Background(), sc, runID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ListTransferItems: %v, len=%d", err, len(items))
 	}
@@ -154,7 +157,7 @@ func TestTransferChunkedLargeFileEndToEnd(t *testing.T) {
 		t.Fatalf("status = %q, want done", items[0].Status)
 	}
 
-	chunks, err := s.GetChunkStatesForItem(context.Background(), items[0].ID)
+	chunks, err := s.GetChunkStatesForItem(context.Background(), sc, items[0].ID)
 	if err != nil {
 		t.Fatalf("GetChunkStatesForItem: %v", err)
 	}
@@ -170,7 +173,7 @@ func TestTransferChunkedLargeFileEndToEnd(t *testing.T) {
 		}
 	}
 
-	done, total, err := s.CountDoneChunks(context.Background(), items[0].ID)
+	done, total, err := s.CountDoneChunks(context.Background(), sc, items[0].ID)
 	if err != nil {
 		t.Fatalf("CountDoneChunks: %v", err)
 	}
@@ -190,8 +193,9 @@ func TestTransferOneFailureDoesNotAbortOtherItems(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -216,7 +220,7 @@ func TestTransferOneFailureDoesNotAbortOtherItems(t *testing.T) {
 		t.Fatalf("also-good.txt should have transferred despite good.txt's failure: %v", statErr)
 	}
 
-	items, listErr := s.ListTransferItems(context.Background(), runID)
+	items, listErr := s.ListTransferItems(context.Background(), sc, runID)
 	if listErr != nil {
 		t.Fatalf("ListTransferItems: %v", listErr)
 	}

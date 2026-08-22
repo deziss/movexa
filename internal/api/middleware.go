@@ -18,6 +18,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/deziss/movexa/internal/auth"
+	"github.com/deziss/movexa/internal/store"
 )
 
 // Principal is the authenticated identity Auth attaches to a request's
@@ -25,6 +26,21 @@ import (
 type Principal struct {
 	Sub   string
 	Roles []string
+
+	// TenantID is the tenant this principal acts in. nil means SUPER-ADMIN
+	// (cross-tenant), and is reachable from exactly one credential: a
+	// successful constant-time compare against the static MOVEXA_API_TOKEN in
+	// Auth below. Every other path — HMAC JWT, OIDC, LDAP login — either
+	// resolves a concrete tenant or fails the request; see
+	// Server.principalFromIdentity and Auth's branch 2.
+	//
+	// This asymmetry is the same one RequireRole's "admin" wildcard already
+	// has, and for the same reason: the static token is a local break-glass
+	// credential the operator holds directly, whereas a directory group or an
+	// IdP claim is controlled by whoever administers the IdP. "Can create a
+	// group in the corporate directory" must not become "can read every
+	// tenant's data".
+	TenantID *uuid.UUID
 }
 
 // RoleOperator is the one role name Phase 1's mutating routes are wrapped
@@ -39,6 +55,23 @@ var principalContextKey principalContextKeyType
 func PrincipalFromContext(ctx context.Context) Principal {
 	p, _ := ctx.Value(principalContextKey).(Principal)
 	return p
+}
+
+// Scope is the store.Scope every store call made on this principal's behalf
+// must run in.
+//
+// Note the Sub check. ctx.Value returns the ZERO Principal when no Principal
+// is attached at all, and a zero Principal has a nil TenantID — which by the
+// field's own contract would mean super-admin. Rather than leave that as a
+// landmine for whoever later adds a store-touching route outside Auth, an
+// unauthenticated (Sub == "") principal maps to the INVALID zero Scope, which
+// store rejects with store.ErrNoScope. Every credential Auth accepts sets a
+// non-empty Sub, so this never fires for a real request.
+func (p Principal) Scope() store.Scope {
+	if p.Sub == "" {
+		return store.Scope{}
+	}
+	return store.ScopeFromTenantID(p.TenantID)
 }
 
 // Auth checks `Authorization: Bearer <token>` against, in order of cost,
@@ -81,9 +114,26 @@ func (s *Server) Auth(next http.HandlerFunc) http.Handler {
 		}
 		token := strings.TrimPrefix(got, prefix)
 
-		// 1. Check static token
+		// 1. Check static token.
+		//
+		// TenantID stays nil here, and this is the ONLY branch in which that
+		// happens. MOVEXA_API_TOKEN is the local break-glass operator
+		// credential: it already grants the "admin" role, which RequireRole
+		// treats as a wildcard satisfying every role check, so giving it
+		// cross-tenant reach adds no privilege it did not already have — an
+		// operator holding this token can create, edit and delete anything in
+		// any tenant either way. Making it explicitly cross-tenant is what
+		// makes genuine ops work (looking at a run somebody else's tenant
+		// reported as stuck) possible at all, and `?tenant=` lets it narrow
+		// itself to one tenant deliberately — see Server.scopeFor.
+		//
+		// It is a design choice, not an oversight, and it is safe only
+		// because the set of things that can produce it stays exactly one:
+		// a constant-time compare against a secret the operator holds
+		// directly. Nothing reachable from an external identity provider may
+		// ever land here.
 		if s.apiToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.apiToken)) == 1 {
-			principal := Principal{Sub: "api-token", Roles: []string{"admin"}}
+			principal := Principal{Sub: "api-token", Roles: []string{"admin"}, TenantID: nil}
 			ctx := context.WithValue(r.Context(), principalContextKey, principal)
 			next(w, r.WithContext(ctx))
 			return
@@ -115,7 +165,19 @@ func (s *Server) Auth(next http.HandlerFunc) http.Handler {
 						}
 					}
 					if sub != "" {
-						principal := Principal{Sub: sub, Roles: roles}
+						tenantID, tenantErr := s.tenantForJWT(claims)
+						if tenantErr != nil {
+							// Logged, not returned in detail: the caller gets
+							// the same flat 401 every other failure gets. A
+							// signature-valid token with no usable tenant is
+							// specifically NOT allowed to fall through to the
+							// OIDC branch or to a nil (super-admin) tenant —
+							// it is a rejected credential.
+							log.Printf("api: HMAC JWT for sub %q rejected: %v", sub, tenantErr)
+							writeError(w, http.StatusUnauthorized, "invalid bearer token")
+							return
+						}
+						principal := Principal{Sub: sub, Roles: roles, TenantID: &tenantID}
 						ctx := context.WithValue(r.Context(), principalContextKey, principal)
 						next(w, r.WithContext(ctx))
 						return
@@ -132,7 +194,16 @@ func (s *Server) Auth(next http.HandlerFunc) http.Handler {
 			identity, err := s.oidc.Verify(r.Context(), token)
 			switch {
 			case err == nil:
-				principal := Principal{Sub: identity.Subject, Roles: identity.Roles}
+				principal, perr := s.principalFromIdentity(r.Context(), identity)
+				if perr != nil {
+					// A cryptographically valid token whose tenant claim names
+					// no real tenant is a rejected credential, not a
+					// cross-tenant one. Detail to the log, flat 401 to the
+					// caller (naming which tenants exist would be an oracle).
+					log.Printf("api: OIDC token for sub %q rejected: %v", identity.Subject, perr)
+					writeError(w, http.StatusUnauthorized, "invalid bearer token")
+					return
+				}
 				ctx := context.WithValue(r.Context(), principalContextKey, principal)
 				next(w, r.WithContext(ctx))
 				return
@@ -189,8 +260,15 @@ func RequireRole(role string) func(http.HandlerFunc) http.Handler {
 	}
 }
 
-// audit journals one mutating operation via store.InsertAuditLog
-func (s *Server) audit(ctx context.Context, action, target string, meta map[string]any) {
+// audit journals one mutating operation via store.InsertAuditLog, in sc's
+// tenant.
+//
+// sc is the request's EFFECTIVE scope (from Server.scopeFor), so a super-admin
+// acting on tenant B via ?tenant=B files the row against tenant B — which is
+// what an operator of tenant B needs to see. A genuinely cross-tenant scope
+// has no single tenant to file under and falls back to the server's default
+// tenant; see auditTenantScope for why that tradeoff, and what it costs.
+func (s *Server) audit(ctx context.Context, sc store.Scope, action, target string, meta map[string]any) {
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
 		metaJSON = []byte("{}")
@@ -199,7 +277,14 @@ func (s *Server) audit(ctx context.Context, action, target string, meta map[stri
 	if actor == "" {
 		actor = "unknown"
 	}
-	if err := s.store.InsertAuditLog(ctx, actor, action, target, metaJSON); err != nil {
+	auditScope, ok := s.auditTenantScope(sc)
+	if !ok {
+		log.Printf("api: audit log DROPPED (actor=%s action=%s target=%s): no tenant to file it under "+
+			"— the scope is cross-tenant and the default tenant %q does not resolve",
+			actor, action, target, s.defaultTenantName)
+		return
+	}
+	if err := s.store.InsertAuditLog(ctx, auditScope, actor, action, target, metaJSON); err != nil {
 		log.Printf("api: audit log insert failed (actor=%s action=%s target=%s): %v", actor, action, target, err)
 	}
 }
@@ -350,6 +435,29 @@ func (s *Server) RateLimitLogin(next http.Handler) http.Handler {
 		}
 		if !s.loginLimiter.allow(ip) {
 			writeError(w, http.StatusTooManyRequests, "too many login attempts")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RateLimitSAML enforces the same per-IP budget for the /api/v1/auth/saml/*
+// routes, out of its own limiterSet.
+//
+// Its own set rather than sharing loginLimiter: the SAML routes and the LDAP
+// login route are independent unauthenticated entry points, and a spray
+// against one must not exhaust the budget that keeps the other usable. The
+// numbers are the same because the threat is the same — an online guessing or
+// flooding attempt against a route that does real work (XML parsing plus
+// signature verification plus an audit-log INSERT) per request.
+func (s *Server) RateLimitSAML(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
+		}
+		if !s.samlLimiter.allow(ip) {
+			writeError(w, http.StatusTooManyRequests, "too many SAML requests")
 			return
 		}
 		next.ServeHTTP(w, r)

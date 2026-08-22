@@ -53,6 +53,18 @@ func testStore(t *testing.T) *store.Store {
 	return s
 }
 
+// testScope resolves the 'default' tenant migration 000003 creates and
+// returns a store.Scope for it. Every Store method takes one (the zero Scope
+// is rejected — see internal/store/scope.go).
+func testScope(t *testing.T, s *store.Store) store.Scope {
+	t.Helper()
+	id, err := s.ResolveTenantID(context.Background(), store.DefaultTenantName)
+	if err != nil {
+		t.Fatalf("resolve default tenant %q (has migration 000003 run?): %v", store.DefaultTenantName, err)
+	}
+	return store.ForTenant(id)
+}
+
 func mustWrite(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -66,11 +78,12 @@ func mustWrite(t *testing.T, path string, content []byte) {
 func newRun(t *testing.T, s *store.Store, jobSpec movexatypes.JobSpec) (jobID, runID [16]byte) {
 	t.Helper()
 	ctx := context.Background()
-	job, err := s.CreateJob(ctx, jobSpec.Name, jobSpec, "", "test")
+	sc := testScope(t, s)
+	job, err := s.CreateJob(ctx, sc, jobSpec.Name, jobSpec, "", "test")
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
-	run, err := s.CreateRun(ctx, job.ID)
+	run, err := s.CreateRun(ctx, sc, job.ID)
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
@@ -81,6 +94,7 @@ func newRun(t *testing.T, s *store.Store, jobSpec movexatypes.JobSpec) (jobID, r
 // returning the final run row.
 func waitForRunStatus(t *testing.T, s *store.Store, runID [16]byte, timeout time.Duration, wantStatuses ...string) {
 	t.Helper()
+	sc := testScope(t, s)
 	deadline := time.After(timeout)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
@@ -89,7 +103,7 @@ func waitForRunStatus(t *testing.T, s *store.Store, runID [16]byte, timeout time
 		case <-deadline:
 			t.Fatalf("run %s did not reach status %v within %s", runID, wantStatuses, timeout)
 		case <-ticker.C:
-			run, err := s.GetRun(context.Background(), runID)
+			run, err := s.GetRun(context.Background(), sc, runID)
 			if err != nil {
 				t.Fatalf("GetRun while polling: %v", err)
 			}
@@ -109,6 +123,7 @@ func waitForRunStatus(t *testing.T, s *store.Store, runID [16]byte, timeout time
 // caller-side claiming (unlike internal/cli/run.go's synchronous path).
 func TestWorkerClaimsPlannedRunAndCompletesIt(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(srcRoot, "hello.txt"), []byte("hello from the worker test"))
@@ -143,7 +158,7 @@ func TestWorkerClaimsPlannedRunAndCompletesIt(t *testing.T) {
 		t.Fatalf("Worker.Run returned an error: %v", err)
 	}
 
-	run, err := s.GetRun(ctx, runID)
+	run, err := s.GetRun(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
@@ -225,6 +240,7 @@ func TestWorkerRecordsBytesTransferredMetric(t *testing.T) {
 // would blindly trust the bogus checkpoint.
 func TestWorkerRunClaimedPathReconciliesOrphanedChunkedItem(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 
@@ -253,7 +269,7 @@ func TestWorkerRunClaimedPathReconciliesOrphanedChunkedItem(t *testing.T) {
 	result.Src.Close()
 	result.Dst.Close()
 
-	items, err := s.ListTransferItems(ctx, runID)
+	items, err := s.ListTransferItems(ctx, sc, runID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ListTransferItems: err=%v len=%d, want 1 chunked item", err, len(items))
 	}
@@ -293,19 +309,19 @@ func TestWorkerRunClaimedPathReconciliesOrphanedChunkedItem(t *testing.T) {
 	for i, p := range plans {
 		seeds[i] = store.ChunkSeed{PartNum: int32(p.PartNum), Offset: p.Offset, Length: p.Length}
 	}
-	if err := s.InitChunkStates(ctx, item.ID, seeds); err != nil {
+	if err := s.InitChunkStates(ctx, sc, item.ID, seeds); err != nil {
 		t.Fatalf("InitChunkStates: %v", err)
 	}
 	bogusDigest2 := append([]byte(nil), realDigest2...)
 	bogusDigest2[0] ^= 0xFF // ...but the CHECKPOINTED digest for chunk 2 is wrong.
-	if err := s.UpsertChunkStates(ctx, []store.ChunkUpdate{
+	if err := s.UpsertChunkStates(ctx, sc, []store.ChunkUpdate{
 		{ItemID: item.ID, PartNum: int32(plans[0].PartNum), Offset: plans[0].Offset, Length: plans[0].Length, Status: movexatypes.ChunkDone, Digest: realDigest1, ETag: ""},
 		{ItemID: item.ID, PartNum: int32(plans[1].PartNum), Offset: plans[1].Offset, Length: plans[1].Length, Status: movexatypes.ChunkDone, Digest: bogusDigest2, ETag: ""},
 	}); err != nil {
 		t.Fatalf("UpsertChunkStates: %v", err)
 	}
 
-	if err := s.SetTransferItemDstTemp(ctx, item.ID, partialPath); err != nil {
+	if err := s.SetTransferItemDstTemp(ctx, sc, item.ID, partialPath); err != nil {
 		t.Fatalf("SetTransferItemDstTemp: %v", err)
 	}
 	if _, err := s.Pool().Exec(ctx, `UPDATE transfer_items SET status = 'active' WHERE id = $1`, item.ID); err != nil {
@@ -330,7 +346,7 @@ func TestWorkerRunClaimedPathReconciliesOrphanedChunkedItem(t *testing.T) {
 		t.Fatalf("Worker.Run returned an error: %v", err)
 	}
 
-	run, err := s.GetRun(ctx, runID)
+	run, err := s.GetRun(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
@@ -346,7 +362,7 @@ func TestWorkerRunClaimedPathReconciliesOrphanedChunkedItem(t *testing.T) {
 		t.Fatal("final content does not match source byte-for-byte — the falsely-checkpointed chunk was not caught by the worker's RunClaimed reconciliation")
 	}
 
-	final, err := s.GetTransferItem(ctx, item.ID)
+	final, err := s.GetTransferItem(ctx, sc, item.ID)
 	if err != nil {
 		t.Fatalf("GetTransferItem: %v", err)
 	}
@@ -366,6 +382,7 @@ func TestWorkerRunClaimedPathReconciliesOrphanedChunkedItem(t *testing.T) {
 // leaseLost and cancel the run's context.
 func TestHeartbeatDetectsLeaseLossAndCancelsInFlightWork(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 	jobSpec := movexatypes.JobSpec{
 		Version: "1", Name: "heartbeat-test", Mode: movexatypes.ModeOneshot,
@@ -373,10 +390,10 @@ func TestHeartbeatDetectsLeaseLossAndCancelsInFlightWork(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file:///tmp/heartbeat-dst"},
 	}
 	_, runID := newRun(t, s, jobSpec)
-	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{}`), 100, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{}`), 100, 1); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
-	if _, err := s.ClaimRunByID(ctx, runID, "worker-a"); err != nil {
+	if _, err := s.ClaimRunByID(ctx, sc, runID, "worker-a"); err != nil {
 		t.Fatalf("ClaimRunByID(worker-a): %v", err)
 	}
 
@@ -437,6 +454,7 @@ func TestProcessSuppressesFinalStatusWriteOnLeaseLoss(t *testing.T) {
 	defer func() { heartbeatInterval = old }()
 
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 	srcRoot, dstRoot := t.TempDir(), t.TempDir()
 
@@ -462,7 +480,7 @@ func TestProcessSuppressesFinalStatusWriteOnLeaseLoss(t *testing.T) {
 	result.Src.Close()
 	result.Dst.Close()
 
-	run, err := s.ClaimRunByID(ctx, runID, "worker-first")
+	run, err := s.ClaimRunByID(ctx, sc, runID, "worker-first")
 	if err != nil {
 		t.Fatalf("ClaimRunByID(worker-first): %v", err)
 	}
@@ -487,7 +505,7 @@ func TestProcessSuppressesFinalStatusWriteOnLeaseLoss(t *testing.T) {
 		t.Fatal("process() = nil error, want a lease-loss error (the lease was reclaimed by worker-second mid-processing)")
 	}
 
-	finalRun, err := s.GetRun(ctx, runID)
+	finalRun, err := s.GetRun(ctx, sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}

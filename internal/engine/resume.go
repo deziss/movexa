@@ -49,7 +49,7 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 		return fmt.Errorf("engine: transport %q is not registered in this build", store.StrOrEmpty(run.Transport))
 	}
 
-	items, err := e.Store.ListItemsForResume(ctx, run.ID)
+	items, err := e.Store.ListItemsForResume(ctx, e.Scope, run.ID)
 	if err != nil {
 		return fmt.Errorf("engine: list items for resume: %w", err)
 	}
@@ -66,7 +66,7 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 			// docs/ENGINE.md's Plan section) — granular resume isn't worth
 			// the complexity here. Reset to pending and let the Transfer
 			// call below pick it up fresh via its normal claim loop.
-			if err := e.Store.ResetTransferItemToPending(ctx, item.ID); err != nil {
+			if err := e.Store.ResetTransferItemToPending(ctx, e.Scope, item.ID); err != nil {
 				return fmt.Errorf("engine: reset whole-item %s to pending for resume: %w", item.SrcKey, err)
 			}
 			continue
@@ -75,7 +75,7 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 		resumeToken, err := e.reconcileChunkedItem(ctx, dst, item)
 		if err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: fmt.Errorf("reconcile: %w", err)})
-			if failErr := e.Store.FailTransferItem(ctx, item.ID); failErr != nil {
+			if failErr := e.Store.FailTransferItem(ctx, e.Scope, item.ID); failErr != nil {
 				return fmt.Errorf("engine: mark item %s failed (after reconcile error %v): %w", item.SrcKey, err, failErr)
 			}
 			continue
@@ -83,7 +83,7 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 
 		if err := e.transferOneItem(ctx, tr, src, dst, item, resumeToken, opts); err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: err})
-			if failErr := e.Store.FailTransferItem(ctx, item.ID); failErr != nil {
+			if failErr := e.Store.FailTransferItem(ctx, e.Scope, item.ID); failErr != nil {
 				return fmt.Errorf("engine: mark item %s failed during resume (after transfer error %v): %w", item.SrcKey, err, failErr)
 			}
 			continue
@@ -91,7 +91,7 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 
 		bytesDone += item.Size
 		itemsDone++
-		if err := e.Store.UpdateRunProgress(ctx, run.ID, bytesDone, itemsDone); err != nil {
+		if err := e.Store.UpdateRunProgress(ctx, e.Scope, run.ID, bytesDone, itemsDone); err != nil {
 			return fmt.Errorf("engine: update run progress: %w", err)
 		}
 	}
@@ -124,7 +124,7 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 // instead: claiming a second time here would see the lease that same caller
 // just set as still live and fail, since leases aren't reentrant.
 func (e *Engine) Resume(ctx context.Context, runID uuid.UUID, workerID string, src, dst connector.Session, opts TransferOptions) error {
-	run, err := e.Store.ClaimRunByID(ctx, runID, workerID)
+	run, err := e.Store.ClaimRunByID(ctx, e.Scope, runID, workerID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: %s (another worker holds a live lease on it, or it isn't in a resumable state)", ErrNotClaimable, runID)
@@ -166,7 +166,7 @@ func (e *Engine) reconcileChunkedItem(ctx context.Context, dst connector.Session
 		return nil, fmt.Errorf("stat partial for %s: %w", item.DstKey, err)
 	}
 
-	chunkStates, err := e.Store.GetChunkStatesForItem(ctx, item.ID)
+	chunkStates, err := e.Store.GetChunkStatesForItem(ctx, e.Scope, item.ID)
 	if err != nil {
 		return nil, fmt.Errorf("get chunk states for %s: %w", item.SrcKey, err)
 	}
@@ -199,7 +199,7 @@ func (e *Engine) reconcileChunkedItem(ctx context.Context, dst connector.Session
 	}
 
 	if len(toReset) > 0 {
-		if err := e.Store.ResetChunkStatesToPending(ctx, item.ID, toReset); err != nil {
+		if err := e.Store.ResetChunkStatesToPending(ctx, e.Scope, item.ID, toReset); err != nil {
 			return nil, fmt.Errorf("reset unverified chunks for %s: %w", item.SrcKey, err)
 		}
 	}

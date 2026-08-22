@@ -57,7 +57,8 @@ func authTestServer(t *testing.T, env map[string]string) (*httptest.Server, *sto
 		auth.EnvOIDCRolesClaim, auth.EnvOIDCRoleMap,
 		auth.EnvLDAPURL, auth.EnvLDAPBindDN, auth.EnvLDAPBindPassword, auth.EnvLDAPBaseDN,
 		auth.EnvLDAPUserFilter, auth.EnvLDAPRoleMap,
-		api.EnvLoginTokenTTL,
+		auth.EnvOIDCTenantClaim, auth.EnvLDAPTenantAttr, auth.EnvLDAPDefaultTenant,
+		api.EnvLoginTokenTTL, api.EnvDefaultTenantName, api.EnvJWTAllowDefaultTenant,
 	} {
 		t.Setenv(name, "")
 	}
@@ -145,10 +146,18 @@ func newOIDCTestIdP(t *testing.T) *oidcTestIdP {
 	return idp
 }
 
+// token mints a valid ID token naming the 'default' tenant. tenant_id is a
+// NAME here, not an id: internal/auth reports what the IdP said and
+// internal/api resolves it (api.Server.principalFromIdentity), rejecting the
+// login if it names no real tenant — see tokenForTenant for that case.
 func (i *oidcTestIdP) token(t *testing.T, sub string, roles []string) string {
+	return i.tokenForTenant(t, sub, roles, store.DefaultTenantName)
+}
+
+func (i *oidcTestIdP) tokenForTenant(t *testing.T, sub string, roles []string, tenant string) string {
 	t.Helper()
 	now := time.Now()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"iss":   i.issuer,
 		"aud":   []string{oidcTestAud},
 		"sub":   sub,
@@ -156,7 +165,11 @@ func (i *oidcTestIdP) token(t *testing.T, sub string, roles []string) string {
 		"nbf":   now.Unix(),
 		"exp":   now.Add(time.Hour).Unix(),
 		"roles": roles,
-	})
+	}
+	if tenant != "" {
+		claims["tenant_id"] = tenant
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = oidcTestKid
 	signed, err := tok.SignedString(i.key)
 	if err != nil {
@@ -287,7 +300,14 @@ func TestOIDCTokenRejectedWhenOIDCNotConfigured(t *testing.T) {
 // exists alongside them.
 func TestExistingHMACJWTPathStillWorks(t *testing.T) {
 	const secret = "dev-jwt-secret-change-in-production"
-	ts, _ := authTestServer(t, map[string]string{"MOVEXA_JWT_SECRET": secret})
+	// MOVEXA_JWT_ALLOW_DEFAULT_TENANT is what keeps these pre-tenant tokens
+	// working. It is OFF by default — see
+	// TestHMACJWTWithoutTenantClaimIsRejectedByDefault for the other half of
+	// that contract, which is the one that matters in production.
+	ts, _ := authTestServer(t, map[string]string{
+		"MOVEXA_JWT_SECRET":          secret,
+		api.EnvJWTAllowDefaultTenant: "true",
+	})
 
 	mint := func(t *testing.T, roles []string) string {
 		t.Helper()
@@ -451,7 +471,7 @@ func TestLoginFailureIsAudited(t *testing.T) {
 		t.Fatalf("status = %d, want 503", resp.StatusCode)
 	}
 
-	logs, err := s.ListAuditLog(context.Background(), username, 10)
+	logs, err := s.ListAuditLog(context.Background(), store.CrossTenant(), username, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +658,7 @@ func TestLDAPLoginMintsUsableToken(t *testing.T) {
 	// The successful login is journaled, attributed to the resolved DN — which
 	// is also what every subsequent audit row for this session will carry,
 	// since the token's sub is the DN.
-	logs, err := s.ListAuditLog(context.Background(), userDN, 10)
+	logs, err := s.ListAuditLog(context.Background(), store.CrossTenant(), userDN, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

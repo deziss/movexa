@@ -22,8 +22,9 @@ func TestVerifyItemPassesForUncorruptedWholeItem(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -35,7 +36,7 @@ func TestVerifyItemPassesForUncorruptedWholeItem(t *testing.T) {
 		t.Fatalf("Transfer: %v", err)
 	}
 
-	items, err := s.ListTransferItems(context.Background(), runID)
+	items, err := s.ListTransferItems(context.Background(), sc, runID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ListTransferItems: %v, len=%d", err, len(items))
 	}
@@ -59,8 +60,9 @@ func TestVerifyItemDetectsWholeItemCorruption(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -79,7 +81,7 @@ func TestVerifyItemDetectsWholeItemCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, _ := s.ListTransferItems(context.Background(), runID)
+	items, _ := s.ListTransferItems(context.Background(), sc, runID)
 	vr, err := e.VerifyItem(context.Background(), result.Src, result.Dst, items[0], movexatypes.LevelL1, connector.HashBLAKE3)
 	if err != nil {
 		t.Fatalf("VerifyItem: %v", err)
@@ -109,8 +111,9 @@ func TestVerifyItemPinpointsBadChunk(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -122,8 +125,8 @@ func TestVerifyItemPinpointsBadChunk(t *testing.T) {
 		t.Fatalf("Transfer: %v", err)
 	}
 
-	items, _ := s.ListTransferItems(context.Background(), runID)
-	chunksBefore, err := s.GetChunkStatesForItem(context.Background(), items[0].ID)
+	items, _ := s.ListTransferItems(context.Background(), sc, runID)
+	chunksBefore, err := s.GetChunkStatesForItem(context.Background(), sc, items[0].ID)
 	if err != nil || len(chunksBefore) < 2 {
 		t.Fatalf("expected at least 2 chunks for a 20MiB file, got %d (err=%v)", len(chunksBefore), err)
 	}
@@ -163,8 +166,9 @@ func TestVerifyItemL2DetectsPermissionMismatch(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -183,7 +187,7 @@ func TestVerifyItemL2DetectsPermissionMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, _ := s.ListTransferItems(context.Background(), runID)
+	items, _ := s.ListTransferItems(context.Background(), sc, runID)
 	vr, err := e.VerifyItem(context.Background(), result.Src, result.Dst, items[0], movexatypes.LevelL2, connector.HashBLAKE3)
 	if err != nil {
 		t.Fatalf("VerifyItem: %v", err)
@@ -204,8 +208,9 @@ func TestVerifyRunSkipsNonDoneItems(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	sc := testScope(t, s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(context.Background(), runID, jobSpec)
 	if err != nil {
@@ -230,7 +235,7 @@ func TestVerifyRunSkipsNonDoneItems(t *testing.T) {
 		t.Fatalf("VerifyRun result = %+v, want OK", results[0])
 	}
 
-	run, err := s.GetRun(context.Background(), runID)
+	run, err := s.GetRun(context.Background(), sc, runID)
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}

@@ -42,7 +42,7 @@ func (e *Engine) Repair(ctx context.Context, runID uuid.UUID, workerID string, s
 		return results, nil
 	}
 
-	if _, err := e.Store.ClaimRunByID(ctx, runID, workerID); err != nil {
+	if _, err := e.Store.ClaimRunByID(ctx, e.Scope, runID, workerID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return results, fmt.Errorf("%w: %s (repair claims the run the same way resume does)", ErrNotClaimable, runID)
 		}
@@ -51,16 +51,16 @@ func (e *Engine) Repair(ctx context.Context, runID uuid.UUID, workerID string, s
 
 	var failures []ItemFailure
 	for _, itemID := range toRepair {
-		item, err := e.Store.GetTransferItem(ctx, itemID)
+		item, err := e.Store.GetTransferItem(ctx, e.Scope, itemID)
 		if err != nil {
 			failures = append(failures, ItemFailure{SrcKey: itemID.String(), Err: err})
 			continue
 		}
-		if _, err := e.Store.DeleteChunkStatesForItem(ctx, itemID); err != nil {
+		if _, err := e.Store.DeleteChunkStatesForItem(ctx, e.Scope, itemID); err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: fmt.Errorf("clear stale chunk state: %w", err)})
 			continue
 		}
-		if err := e.Store.ResetTransferItemToPending(ctx, itemID); err != nil {
+		if err := e.Store.ResetTransferItemToPending(ctx, e.Scope, itemID); err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: fmt.Errorf("reset to pending: %w", err)})
 			continue
 		}

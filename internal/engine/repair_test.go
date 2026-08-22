@@ -33,9 +33,10 @@ func TestRepairDetectsAndFixesPostHocCorruption(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(ctx, runID, jobSpec)
 	if err != nil {
@@ -95,9 +96,10 @@ func TestRepairIsNoOpWhenNothingIsBad(t *testing.T) {
 		Dest:   movexatypes.EndpointSpec{URI: "file://" + dstRoot},
 	}
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
-	_, runID := newRun(t, s, jobSpec)
-	e := engine.New(s)
+	_, runID := newRun(t, s, sc, jobSpec)
+	e := engine.NewScoped(s, sc)
 
 	result, err := e.Plan(ctx, runID, jobSpec)
 	if err != nil {

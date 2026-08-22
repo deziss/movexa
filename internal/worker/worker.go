@@ -90,6 +90,14 @@ type Worker struct {
 // New constructs a Worker. workerID is generated once per instance —
 // "worker-<hostname>-<pid>" — and stays stable for the process's lifetime;
 // every Claim/RenewLease call this Worker makes uses it.
+//
+// e is expected to be a CROSS-TENANT Engine (engine.New's default), and every
+// store call below runs in e.Scope. That is correct rather than an oversight:
+// a worker drains the shared queue, which is tenant-blind by design (see
+// store.Store.ClaimRun and queue.PostgresQueue.RenewLease), and it only ever
+// touches rows reachable from a run the queue just handed it — never from an
+// identifier any caller supplied. Handing this a tenant-scoped Engine would
+// produce a worker that claims runs it then cannot read.
 func New(e *engine.Engine, q queue.Queue, b bus.Bus, cfg Config) *Worker {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
@@ -164,7 +172,7 @@ func (w *Worker) Run(ctx context.Context) error {
 // on any failure; the caller (Run) only logs it — the run's OWN persisted
 // status is the durable record of outcome, not this return value.
 func (w *Worker) process(ctx context.Context, run db.Run) error {
-	job, err := w.engine.Store.GetJob(ctx, run.JobID)
+	job, err := w.engine.Store.GetJob(ctx, w.engine.Scope, run.JobID)
 	if err != nil {
 		return w.fail(ctx, run.ID, fmt.Errorf("worker: get job: %w", err))
 	}
@@ -258,7 +266,7 @@ func (w *Worker) process(ctx context.Context, run db.Run) error {
 		finalStatus = movexatypes.RunFailed
 		errMsg = runErr.Error()
 	}
-	if err := w.engine.Store.SetRunStatus(ctx, run.ID, finalStatus, errMsg); err != nil {
+	if err := w.engine.Store.SetRunStatus(ctx, w.engine.Scope, run.ID, finalStatus, errMsg); err != nil {
 		return fmt.Errorf("worker %s: set final run status for run %s: %w", w.workerID, run.ID, err)
 	}
 	return runErr
@@ -271,7 +279,7 @@ func (w *Worker) process(ctx context.Context, run db.Run) error {
 // at that point this worker definitely still holds the lease uncontested,
 // so writing the final status directly is safe.
 func (w *Worker) fail(ctx context.Context, runID uuid.UUID, cause error) error {
-	if err := w.engine.Store.SetRunStatus(ctx, runID, movexatypes.RunFailed, cause.Error()); err != nil {
+	if err := w.engine.Store.SetRunStatus(ctx, w.engine.Scope, runID, movexatypes.RunFailed, cause.Error()); err != nil {
 		log.Printf("worker %s: set failed status for run %s (after error %v): %v", w.workerID, runID, cause, err)
 	}
 	return cause

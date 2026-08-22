@@ -33,13 +33,26 @@ func testStore(t *testing.T) *store.Store {
 	return s
 }
 
+// testScope resolves the 'default' tenant migration 000003 creates and
+// returns a store.Scope for it. Every Store method takes one (the zero Scope
+// is rejected — see internal/store/scope.go).
+func testScope(t *testing.T, s *store.Store) store.Scope {
+	t.Helper()
+	id, err := s.ResolveTenantID(context.Background(), store.DefaultTenantName)
+	if err != nil {
+		t.Fatalf("resolve default tenant %q (has migration 000003 run?): %v", store.DefaultTenantName, err)
+	}
+	return store.ForTenant(id)
+}
+
 // seedJobAndRun creates a minimal job+run so tests exercising claim/lease
 // behavior have a valid foreign key to hang off — same pattern
 // internal/store/store_test.go's seedJobAndRun uses.
 func seedJobAndRun(t *testing.T, s *store.Store) (jobID, runID [16]byte) {
 	t.Helper()
 	ctx := context.Background()
-	job, err := s.CreateJob(ctx, "queue-test-job-"+t.Name(), movexatypes.JobSpec{
+	sc := testScope(t, s)
+	job, err := s.CreateJob(ctx, sc, "queue-test-job-"+t.Name(), movexatypes.JobSpec{
 		Version: "1", Name: "test", Mode: movexatypes.ModeOneshot,
 		Source: movexatypes.EndpointSpec{URI: "file:///tmp/src"},
 		Dest:   movexatypes.EndpointSpec{URI: "file:///tmp/dst"},
@@ -47,7 +60,7 @@ func seedJobAndRun(t *testing.T, s *store.Store) (jobID, runID [16]byte) {
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
-	run, err := s.CreateRun(ctx, job.ID)
+	run, err := s.CreateRun(ctx, sc, job.ID)
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
@@ -91,6 +104,7 @@ func drainClaimable(t *testing.T, ctx context.Context, q *queue.PostgresQueue) {
 // else is competing for it).
 func TestClaimTranslatesNoRowsAndClaimsASeededRun(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 	q := queue.New(s)
 
@@ -101,7 +115,7 @@ func TestClaimTranslatesNoRowsAndClaimsASeededRun(t *testing.T) {
 	}
 
 	_, runID := seedJobAndRun(t, s)
-	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{"transport":"stream","reason":"test"}`), 1024, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{"transport":"stream","reason":"test"}`), 1024, 1); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
 
@@ -130,14 +144,15 @@ func TestClaimTranslatesNoRowsAndClaimsASeededRun(t *testing.T) {
 // loss (see docs/adr/0002-dest-as-source-of-truth-resume.md).
 func TestRenewLeaseFencing(t *testing.T) {
 	s := testStore(t)
+	sc := testScope(t, s)
 	ctx := context.Background()
 	q := queue.New(s)
 	_, runID := seedJobAndRun(t, s)
 
-	if _, err := s.SetRunPlanned(ctx, runID, "stream", []byte(`{}`), 100, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{}`), 100, 1); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
-	if _, err := s.ClaimRunByID(ctx, runID, "worker-a"); err != nil {
+	if _, err := s.ClaimRunByID(ctx, sc, runID, "worker-a"); err != nil {
 		t.Fatalf("ClaimRunByID: %v", err)
 	}
 

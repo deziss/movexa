@@ -9,12 +9,24 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countDoneChunks = `-- name: CountDoneChunks :one
-SELECT count(*) FILTER (WHERE status = 'done') AS done, count(*) AS total
-FROM chunk_state WHERE item_id = $1
+SELECT count(*) FILTER (WHERE chunk_state.status = 'done') AS done, count(*) AS total
+FROM chunk_state
+WHERE chunk_state.item_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = chunk_state.item_id AND j.tenant_id = $2))
 `
+
+type CountDoneChunksParams struct {
+	ItemID   uuid.UUID   `json:"item_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
 
 type CountDoneChunksRow struct {
 	Done  int64 `json:"done"`
@@ -24,19 +36,30 @@ type CountDoneChunksRow struct {
 // The Transfer stage polls this (or tracks it in-memory and confirms here
 // before committing) to know when every chunk for an item is genuinely done
 // and it's safe to issue the atomic commit (CompleteMultipartUpload / rename).
-func (q *Queries) CountDoneChunks(ctx context.Context, db DBTX, itemID uuid.UUID) (CountDoneChunksRow, error) {
-	row := db.QueryRow(ctx, countDoneChunks, itemID)
+func (q *Queries) CountDoneChunks(ctx context.Context, db DBTX, arg CountDoneChunksParams) (CountDoneChunksRow, error) {
+	row := db.QueryRow(ctx, countDoneChunks, arg.ItemID, arg.TenantID)
 	var i CountDoneChunksRow
 	err := row.Scan(&i.Done, &i.Total)
 	return i, err
 }
 
 const deleteChunkStatesForItem = `-- name: DeleteChunkStatesForItem :execrows
-DELETE FROM chunk_state WHERE item_id = $1
+DELETE FROM chunk_state
+WHERE chunk_state.item_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = chunk_state.item_id AND j.tenant_id = $2))
 `
 
-func (q *Queries) DeleteChunkStatesForItem(ctx context.Context, db DBTX, itemID uuid.UUID) (int64, error) {
-	result, err := db.Exec(ctx, deleteChunkStatesForItem, itemID)
+type DeleteChunkStatesForItemParams struct {
+	ItemID   uuid.UUID   `json:"item_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) DeleteChunkStatesForItem(ctx context.Context, db DBTX, arg DeleteChunkStatesForItemParams) (int64, error) {
+	result, err := db.Exec(ctx, deleteChunkStatesForItem, arg.ItemID, arg.TenantID)
 	if err != nil {
 		return 0, err
 	}
@@ -44,11 +67,23 @@ func (q *Queries) DeleteChunkStatesForItem(ctx context.Context, db DBTX, itemID 
 }
 
 const getChunkStatesForItem = `-- name: GetChunkStatesForItem :many
-SELECT item_id, part_num, offset_b, length_b, status, digest, etag, flushed_at FROM chunk_state WHERE item_id = $1 ORDER BY part_num
+SELECT chunk_state.item_id, chunk_state.part_num, chunk_state.offset_b, chunk_state.length_b, chunk_state.status, chunk_state.digest, chunk_state.etag, chunk_state.flushed_at FROM chunk_state
+WHERE chunk_state.item_id = $1
+  AND ($2::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = chunk_state.item_id AND j.tenant_id = $2))
+ORDER BY chunk_state.part_num
 `
 
-func (q *Queries) GetChunkStatesForItem(ctx context.Context, db DBTX, itemID uuid.UUID) ([]ChunkState, error) {
-	rows, err := db.Query(ctx, getChunkStatesForItem, itemID)
+type GetChunkStatesForItemParams struct {
+	ItemID   uuid.UUID   `json:"item_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) GetChunkStatesForItem(ctx context.Context, db DBTX, arg GetChunkStatesForItemParams) ([]ChunkState, error) {
+	rows, err := db.Query(ctx, getChunkStatesForItem, arg.ItemID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,19 +113,27 @@ func (q *Queries) GetChunkStatesForItem(ctx context.Context, db DBTX, itemID uui
 
 const initChunkStates = `-- name: InitChunkStates :exec
 INSERT INTO chunk_state (item_id, part_num, offset_b, length_b, status)
-SELECT $1::uuid,
-       unnest($2::int[]),
-       unnest($3::bigint[]),
-       unnest($4::bigint[]),
-       'pending'
+SELECT u.item_id, u.part_num, u.offset_b, u.length_b, 'pending'
+FROM (
+    SELECT $1::uuid                AS item_id,
+           unnest($2::int[])     AS part_num,
+           unnest($3::bigint[])    AS offset_b,
+           unnest($4::bigint[])    AS length_b
+) u
+WHERE ($5::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = $1::uuid AND j.tenant_id = $5))
 ON CONFLICT (item_id, part_num) DO NOTHING
 `
 
 type InitChunkStatesParams struct {
-	ItemID   uuid.UUID `json:"item_id"`
-	PartNums []int32   `json:"part_nums"`
-	Offsets  []int64   `json:"offsets"`
-	Lengths  []int64   `json:"lengths"`
+	ItemID   uuid.UUID   `json:"item_id"`
+	PartNums []int32     `json:"part_nums"`
+	Offsets  []int64     `json:"offsets"`
+	Lengths  []int64     `json:"lengths"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 // Pre-registers every planned chunk for an item as 'pending' right after
@@ -103,38 +146,54 @@ func (q *Queries) InitChunkStates(ctx context.Context, db DBTX, arg InitChunkSta
 		arg.PartNums,
 		arg.Offsets,
 		arg.Lengths,
+		arg.TenantID,
 	)
 	return err
 }
 
 const resetChunkStatesToPending = `-- name: ResetChunkStatesToPending :exec
 UPDATE chunk_state SET status = 'pending', flushed_at = now()
-WHERE item_id = $1::uuid AND part_num = ANY($2::int[])
+WHERE chunk_state.item_id = $1::uuid
+  AND chunk_state.part_num = ANY($2::int[])
+  AND ($3::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = chunk_state.item_id AND j.tenant_id = $3))
 `
 
 type ResetChunkStatesToPendingParams struct {
-	ItemID   uuid.UUID `json:"item_id"`
-	PartNums []int32   `json:"part_nums"`
+	ItemID   uuid.UUID   `json:"item_id"`
+	PartNums []int32     `json:"part_nums"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 // Used by resume (re-enqueue whatever the destination doesn't actually have)
 // and by verify --repair (re-enqueue only the chunks a bad Merkle leaf
 // identified) — same operation, different callers.
 func (q *Queries) ResetChunkStatesToPending(ctx context.Context, db DBTX, arg ResetChunkStatesToPendingParams) error {
-	_, err := db.Exec(ctx, resetChunkStatesToPending, arg.ItemID, arg.PartNums)
+	_, err := db.Exec(ctx, resetChunkStatesToPending, arg.ItemID, arg.PartNums, arg.TenantID)
 	return err
 }
 
 const upsertChunkStates = `-- name: UpsertChunkStates :exec
+
 INSERT INTO chunk_state (item_id, part_num, offset_b, length_b, status, digest, etag, flushed_at)
-SELECT unnest($1::uuid[]),
-       unnest($2::int[]),
-       unnest($3::bigint[]),
-       unnest($4::bigint[]),
-       unnest($5::text[]),
-       unnest($6::bytea[]),
-       unnest($7::text[]),
-       now()
+SELECT u.item_id, u.part_num, u.offset_b, u.length_b, u.status, u.digest, u.etag, now()
+FROM (
+    SELECT unnest($1::uuid[])  AS item_id,
+           unnest($2::int[])  AS part_num,
+           unnest($3::bigint[]) AS offset_b,
+           unnest($4::bigint[]) AS length_b,
+           unnest($5::text[])  AS status,
+           unnest($6::bytea[])  AS digest,
+           unnest($7::text[])     AS etag
+) u
+WHERE ($8::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM transfer_items ti
+                  JOIN runs r ON r.id = ti.run_id
+                  JOIN jobs j ON j.id = r.job_id
+                  WHERE ti.id = u.item_id AND j.tenant_id = $8))
 ON CONFLICT (item_id, part_num) DO UPDATE SET
     status     = EXCLUDED.status,
     digest     = EXCLUDED.digest,
@@ -150,14 +209,25 @@ type UpsertChunkStatesParams struct {
 	Statuses []string    `json:"statuses"`
 	Digests  [][]byte    `json:"digests"`
 	Etags    []string    `json:"etags"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
+// chunk_state carries no tenant_id: its tenant is jobs.tenant_id, three hops
+// away (chunk_state.item_id -> transfer_items.run_id -> runs.job_id ->
+// jobs.id). See 000003_tenants.up.sql for why every one of these is a join
+// rather than a denormalized copy.
+//
+// These are per-item and per-checkpoint-batch statements, not per-byte ones
+// (docs/ENGINE.md: at most every ~200ms or 64 parts), so three nested-loop
+// primary-key lookups per statement is not a hot-path cost worth trading
+// isolation for.
 // Batched checkpoint flush (see docs/ENGINE.md: at most every ~200ms or 64
 // parts) — one round trip for the whole batch via unnest-arrays rather than
 // N individual statements, and rather than pgx.CopyFrom (which can't express
 // ON CONFLICT, and these rows do get re-flushed as chunks progress from
 // inflight to done). item_ids may span multiple transfer_items in one call
-// when several items are transferring concurrently.
+// when several items are transferring concurrently, so the tenant guard is
+// correlated per row (u.item_id) rather than checked once for the batch.
 func (q *Queries) UpsertChunkStates(ctx context.Context, db DBTX, arg UpsertChunkStatesParams) error {
 	_, err := db.Exec(ctx, upsertChunkStates,
 		arg.ItemIds,
@@ -167,6 +237,7 @@ func (q *Queries) UpsertChunkStates(ctx context.Context, db DBTX, arg UpsertChun
 		arg.Statuses,
 		arg.Digests,
 		arg.Etags,
+		arg.TenantID,
 	)
 	return err
 }
