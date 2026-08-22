@@ -55,8 +55,8 @@ function SortableRow({
     >
       <button
         type="button"
-        className="cursor-grab touch-none text-muted-foreground hover:text-foreground active:cursor-grabbing"
-        aria-label="Reorder"
+        className="cursor-grab touch-none rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:cursor-grabbing"
+        aria-label={row.value ? `Reorder pattern ${row.value}` : "Reorder pattern"}
         {...attributes}
         {...listeners}
       >
@@ -66,7 +66,10 @@ function SortableRow({
         value={row.value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="h-8"
+        aria-label="Glob pattern"
+        // A glob is data, not prose — `*.{jpg,png}` is unreadable in a
+        // proportional face.
+        className="h-8 font-mono text-xs"
       />
       <Button type="button" variant="ghost" size="icon-sm" onClick={onRemove} aria-label="Remove pattern">
         <X className="size-3.5" />
@@ -80,11 +83,15 @@ export function SortableGlobList({
   onChange,
   placeholder,
   addLabel,
+  emptyHint,
 }: {
   values: string[];
   onChange: (values: string[]) => void;
   placeholder: string;
   addLabel: string;
+  /** Says what an empty list *means* — a filter list with no rows isn't a
+   * missing value, it's a real (and usually correct) configuration. */
+  emptyHint?: string;
 }) {
   const idPrefix = useId();
   // Rows carry a stable synthetic id (index-derived at mount) so dnd-kit can
@@ -114,6 +121,9 @@ export function SortableGlobList({
 
   return (
     <div className="grid gap-1.5">
+      {rows.length === 0 && emptyHint ? (
+        <p className="rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground">{emptyHint}</p>
+      ) : null}
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={rows.map((r) => r.id)} strategy={verticalListSortingStrategy}>
           <div className="grid gap-1.5">

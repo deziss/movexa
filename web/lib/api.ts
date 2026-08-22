@@ -247,6 +247,16 @@ export interface EndpointObject {
   kind: string;
   size: number;
   mod_time: string;
+  /** Unix mode bits, and owner ids on connectors that expose them (local/sftp). */
+  mode?: number;
+  uid?: number;
+  gid?: number;
+}
+
+/** Actual `GET /endpoints/ls` envelope: the object list plus the URI it resolved. */
+export interface EndpointListing {
+  uri: string;
+  objects: EndpointObject[];
 }
 
 // ---------------------------------------------------------------------------
@@ -490,9 +500,20 @@ export function listTransports(): Promise<string[]> {
   return apiFetch<string[]>("/transports");
 }
 
-export function browseEndpoint(uri: string): Promise<EndpointObject[]> {
+/**
+ * The live daemon answers with `{"uri": …, "objects": [...]}`, not the bare
+ * array the documented contract implies — reading it as an array meant
+ * `objects.map` blew up on the first successful browse and took the whole
+ * Endpoints page down with a "Something went wrong!" boundary, which is why
+ * that page had only ever been seen in its pre-browse state. Unwrapped here
+ * (tolerating either shape) for the same reason `listRunItems` tolerates both
+ * a paged envelope and a raw list.
+ */
+export async function browseEndpoint(uri: string): Promise<EndpointObject[]> {
   const qs = toQueryString({ uri });
-  return apiFetch<EndpointObject[]>(`/endpoints/ls${qs}`);
+  const res = await apiFetch<EndpointListing | EndpointObject[]>(`/endpoints/ls${qs}`);
+  if (Array.isArray(res)) return res;
+  return res?.objects ?? [];
 }
 
 // ---------------------------------------------------------------------------

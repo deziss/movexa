@@ -7,9 +7,12 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
+  --font-sans: var(--font-body);
+  --font-mono: var(--font-data);
+  --font-heading: var(--font-display);
+  --color-signal: var(--signal);
+  --color-signal-foreground: var(--signal-foreground);
+  --color-grid-line: var(--grid-line);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -75,7 +78,20 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
+  /* Signal: the second brand color, reserved for things that are happening
+     right now (a running transfer, a live SSE update, an active pulse) —
+     indigo stays the color of intent (buttons, links, focus), signal is the
+     color of motion. Keeping them visually distinct is what lets a glance
+     across the dashboard tell "you can click this" from "this is live." */
+  /* Darker than the dark-mode value on purpose: measured on real painted
+     pixels (getComputedStyle returns lab(), not sRGB, so this was checked via
+     a canvas readback), the dark-mode value's 0.7 lightness only clears
+     2.14:1 against the light card — well under the 4.5:1 text floor. 0.46
+     clears both the plain-text case and the tinted bg-signal/15 badge. */
+  --signal: oklch(0.46 0.14 195);
+  --signal-foreground: oklch(0.985 0 0);
+  --grid-line: oklch(0 0 0 / 3.5%);
+  --radius: 0.5rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.511 0.262 276.966);
@@ -87,12 +103,14 @@
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
+  /* A hair of blue hue instead of pure neutral gray — reads as an
+     instrument panel rather than a default "dark mode" toggle. */
+  --background: oklch(0.13 0.006 264);
+  --foreground: oklch(0.985 0.002 264);
+  --card: oklch(0.175 0.008 264);
+  --card-foreground: oklch(0.985 0.002 264);
+  --popover: oklch(0.175 0.008 264);
+  --popover-foreground: oklch(0.985 0.002 264);
   --primary: oklch(0.673 0.182 276.935);
   --primary-foreground: oklch(0.145 0 0);
   --secondary: oklch(0.269 0 0);
@@ -110,7 +128,10 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
+  --signal: oklch(0.78 0.13 195);
+  --signal-foreground: oklch(0.145 0 0);
+  --grid-line: oklch(1 0 0 / 4%);
+  --sidebar: oklch(0.175 0.008 264);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.585 0.233 277.117);
   --sidebar-primary-foreground: oklch(0.985 0 0);
@@ -129,5 +150,39 @@
   }
   html {
     @apply font-sans;
+  }
+  h1,
+  h2,
+  h3,
+  .font-heading {
+    @apply font-heading tracking-tight;
+  }
+}
+
+@layer utilities {
+  /* A faint blueprint grid behind the whole shell — the one atmospheric
+     detail in an otherwise restrained UI. Lives on a ::before pseudo-element
+     rather than the element's own background: `mask-image` clips an
+     element's entire rendered box, content included, so putting it directly
+     on <body> along with a fade mask silently faded out real page content
+     (table rows, list text) toward the edges — a ::before is a separate box
+     stacked behind the real DOM, so masking it only ever fades the pattern. */
+  .bg-grid {
+    position: relative;
+    isolation: isolate;
+  }
+  .bg-grid::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 48px 48px;
+    background-position: center top;
+    -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, black 40%, transparent 100%);
+    mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, black 40%, transparent 100%);
   }
 }

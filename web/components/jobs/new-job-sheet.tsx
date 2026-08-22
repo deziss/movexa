@@ -24,6 +24,7 @@ import { Switch } from "@/components/ui/switch";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { useAdvancedMode } from "@/lib/advanced-mode";
+import { InlineError } from "@/components/empty-state";
 import { SortableGlobList } from "@/components/jobs/sortable-glob-list";
 import {
   createDefaultJobSpec,
@@ -165,8 +166,13 @@ export function NewJobSheet({
 
   const mutation = useMutation({
     mutationFn: (body: JobSpec) => (jobId ? updateJob(jobId, body) : createJob(body)),
-    onSuccess: (saved) => {
-      toast.success(jobId ? `Job "${saved.name}" updated` : `Job "${saved.name}" created`);
+    onSuccess: (saved, submitted) => {
+      // POST /jobs answers with `{"id": "..."}` and nothing else (PUT does
+      // return the full job), so reading `saved.name` on create produced a
+      // literal `Job "undefined" created`. The name we just submitted is the
+      // authoritative one either way.
+      const name = saved?.name ?? submitted.name;
+      toast.success(jobId ? `Job "${name}" updated` : `Job "${name}" created`);
       queryClient.invalidateQueries({ queryKey: queryKeys.jobs });
       closeSheet();
     },
@@ -208,7 +214,10 @@ export function NewJobSheet({
       }}
     >
       {!hideTrigger && <SheetTrigger className={buttonVariants({ size: "sm" })}>New Job</SheetTrigger>}
-      <SheetContent className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-2xl">
+      {/* `w-full` alone loses to the primitive's own `data-[side=right]:w-3/4`
+          on specificity, so the wizard was squeezed into 75% of a phone
+          screen; matching the variant is what actually makes it full-bleed. */}
+      <SheetContent className="gap-0 overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
         <SheetHeader>
           <SheetTitle>{isEditing ? "Edit migration job" : "New migration job"}</SheetTitle>
           <SheetDescription>
@@ -217,7 +226,7 @@ export function NewJobSheet({
         </SheetHeader>
 
         {/* 3-card visual composer — click a card to jump to its tab. */}
-        <div className="flex items-center gap-2 px-4 py-3">
+        <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center">
           <button
             type="button"
             onClick={() => setTab("basics")}
@@ -227,10 +236,10 @@ export function NewJobSheet({
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <SourceIcon className="size-3.5" /> Source
               </div>
-              <div className="truncate text-sm font-medium">{spec.source.uri || "not set"}</div>
+              <div className="truncate font-mono text-xs font-medium">{spec.source.uri || "not set"}</div>
             </Card>
           </button>
-          <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
+          <ArrowRight className="size-4 shrink-0 self-center rotate-90 text-muted-foreground sm:rotate-0" />
           <button
             type="button"
             onClick={() => setTab(formAdvanced ? "performance" : "basics")}
@@ -240,10 +249,12 @@ export function NewJobSheet({
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Settings2 className="size-3.5" /> {spec.mode}
               </div>
-              <div className="truncate text-sm font-medium">{spec.transport || "auto"} transport</div>
+              <div className="truncate text-sm font-medium">
+                <span className="font-mono text-xs">{spec.transport || "auto"}</span> transport
+              </div>
             </Card>
           </button>
-          <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
+          <ArrowRight className="size-4 shrink-0 self-center rotate-90 text-muted-foreground sm:rotate-0" />
           <button
             type="button"
             onClick={() => setTab("basics")}
@@ -253,7 +264,7 @@ export function NewJobSheet({
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <DestIcon className="size-3.5" /> Destination
               </div>
-              <div className="truncate text-sm font-medium">{spec.dest.uri || "not set"}</div>
+              <div className="truncate font-mono text-xs font-medium">{spec.dest.uri || "not set"}</div>
             </Card>
           </button>
         </div>
@@ -289,7 +300,7 @@ export function NewJobSheet({
           }}
         >
           <Tabs value={tab} onValueChange={setTab} className="flex-1 overflow-hidden px-4 py-3">
-            <TabsList className={cn("w-full", !formAdvanced && "hidden")}>
+            <TabsList className={cn("w-full overflow-x-auto", !formAdvanced && "hidden")}>
               <TabsTrigger value="basics">Basics</TabsTrigger>
               <TabsTrigger value="performance">Transport</TabsTrigger>
               <TabsTrigger value="verify">Verify</TabsTrigger>
@@ -315,6 +326,7 @@ export function NewJobSheet({
                 </div>
                 <Input
                   id="job-name"
+                  className="font-mono text-sm"
                   placeholder="photos-to-minio"
                   value={spec.name}
                   onChange={(e) => setSpec((s) => ({ ...s, name: e.target.value }))}
@@ -377,16 +389,18 @@ export function NewJobSheet({
                 </div>
                 <Input
                   id="job-source"
+                  className="font-mono text-sm"
                   placeholder="file:///path or s3://bucket"
                   value={spec.source.uri}
                   onChange={(e) => setSpec((s) => ({ ...s, source: { ...s.source, uri: e.target.value } }))}
                   required
                 />
                 <Input
+                  aria-label="Source secret reference"
                   placeholder="Secret ref (optional), e.g. env:SOURCE_SECRET"
                   value={spec.source.secret ?? ""}
                   onChange={(e) => setSpec((s) => ({ ...s, source: { ...s.source, secret: e.target.value } }))}
-                  className="text-xs"
+                  className="font-mono text-xs"
                 />
               </div>
 
@@ -421,16 +435,18 @@ export function NewJobSheet({
                 </div>
                 <Input
                   id="job-dest"
+                  className="font-mono text-sm"
                   placeholder="s3://bucket/prefix?endpoint=..."
                   value={spec.dest.uri}
                   onChange={(e) => setSpec((s) => ({ ...s, dest: { ...s.dest, uri: e.target.value } }))}
                   required
                 />
                 <Input
+                  aria-label="Destination secret reference"
                   placeholder="Secret ref (optional), e.g. env:DEST_SECRET"
                   value={spec.dest.secret ?? ""}
                   onChange={(e) => setSpec((s) => ({ ...s, dest: { ...s.dest, secret: e.target.value } }))}
-                  className="text-xs"
+                  className="font-mono text-xs"
                 />
               </div>
 
@@ -456,6 +472,7 @@ export function NewJobSheet({
                 <Label htmlFor="job-transport">Transport override</Label>
                 <Input
                   id="job-transport"
+                  className="font-mono text-sm"
                   placeholder="auto"
                   value={spec.transport}
                   onChange={(e) => setSpec((s) => ({ ...s, transport: e.target.value }))}
@@ -466,6 +483,7 @@ export function NewJobSheet({
                   <Label htmlFor="job-concurrency">Concurrency</Label>
                   <Input
                     id="job-concurrency"
+                    className="font-mono text-sm"
                     type="number"
                     min={1}
                     value={spec.options?.concurrency ?? 4}
@@ -478,6 +496,7 @@ export function NewJobSheet({
                   <Label htmlFor="job-part-size">Part size</Label>
                   <Input
                     id="job-part-size"
+                    className="font-mono text-sm"
                     placeholder="16MiB"
                     value={spec.options?.part_size ?? ""}
                     onChange={(e) => setSpec((s) => ({ ...s, options: { ...s.options, part_size: e.target.value } }))}
@@ -489,6 +508,7 @@ export function NewJobSheet({
                   <Label htmlFor="job-bwlimit">Bandwidth limit</Label>
                   <Input
                     id="job-bwlimit"
+                    className="font-mono text-sm"
                     placeholder="100MiB/s"
                     value={spec.options?.bw_limit ?? ""}
                     onChange={(e) => setSpec((s) => ({ ...s, options: { ...s.options, bw_limit: e.target.value } }))}
@@ -498,6 +518,7 @@ export function NewJobSheet({
                   <Label htmlFor="job-retries">Retries</Label>
                   <Input
                     id="job-retries"
+                    className="font-mono text-sm"
                     type="number"
                     min={0}
                     value={spec.options?.retries ?? 5}
@@ -607,6 +628,7 @@ export function NewJobSheet({
                   onChange={(include) => setSpec((s) => ({ ...s, filters: { ...s.filters, include } }))}
                   placeholder="*.jpg"
                   addLabel="Add include pattern"
+                  emptyHint="No include patterns — everything the source discovers is eligible."
                 />
               </div>
               <div className="grid gap-1.5">
@@ -616,6 +638,7 @@ export function NewJobSheet({
                   onChange={(exclude) => setSpec((s) => ({ ...s, filters: { ...s.filters, exclude } }))}
                   placeholder="*.tmp"
                   addLabel="Add exclude pattern"
+                  emptyHint="No exclude patterns — nothing is filtered out."
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -623,6 +646,7 @@ export function NewJobSheet({
                   <Label htmlFor="job-minsize">Min size</Label>
                   <Input
                     id="job-minsize"
+                    className="font-mono text-sm"
                     placeholder="1KiB"
                     value={spec.filters?.min_size ?? ""}
                     onChange={(e) => setSpec((s) => ({ ...s, filters: { ...s.filters, min_size: e.target.value } }))}
@@ -632,6 +656,7 @@ export function NewJobSheet({
                   <Label htmlFor="job-maxsize">Max size</Label>
                   <Input
                     id="job-maxsize"
+                    className="font-mono text-sm"
                     placeholder="5TiB"
                     value={spec.filters?.max_size ?? ""}
                     onChange={(e) => setSpec((s) => ({ ...s, filters: { ...s.filters, max_size: e.target.value } }))}
@@ -669,6 +694,7 @@ export function NewJobSheet({
                   <Label htmlFor="job-schedule-cron">Custom cron expression</Label>
                   <Input
                     id="job-schedule-cron"
+                    className="font-mono text-sm"
                     placeholder="0 3 * * *"
                     value={spec.schedule ?? ""}
                     onChange={(e) => setSpec((s) => ({ ...s, schedule: e.target.value }))}
@@ -679,6 +705,16 @@ export function NewJobSheet({
           </Tabs>
 
           <SheetFooter className="border-t">
+            {/* A rejected spec (bad URI, unknown scheme, duplicate name) used
+                to be reported only by a toast that vanished while the user was
+                still looking at the form that caused it. */}
+            {mutation.isError && (
+              <InlineError
+                title={isEditing ? "Could not save changes" : "Could not create this job"}
+                error={mutation.error}
+                detail="The form still holds everything you entered — adjust it and submit again."
+              />
+            )}
             <Button type="submit" disabled={!canSubmit}>
               {mutation.isPending ? (isEditing ? "Saving…" : "Creating…") : isEditing ? "Save changes" : "Create job"}
             </Button>

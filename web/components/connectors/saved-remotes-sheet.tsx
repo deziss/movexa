@@ -12,11 +12,13 @@ import {
   SheetFooter,
   SheetHeader,
   SheetTitle,
+  SheetTrigger,
 } from "@/components/ui/sheet";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { InlineError } from "@/components/empty-state";
 import { createConnectorConfig } from "@/lib/api";
 
 const SCHEME_OPTIONS = [
@@ -63,7 +65,7 @@ export function SavedRemotesSheet({
 
   const mutation = useMutation({
     mutationFn: () => {
-      const configObj: Record<string, any> = {};
+      const configObj: Record<string, string> = {};
       if (endpoint.trim()) configObj.endpoint = endpoint.trim();
       if (bucketOrPath.trim()) configObj.path = bucketOrPath.trim();
       if (region.trim()) configObj.region = region.trim();
@@ -97,12 +99,21 @@ export function SavedRemotesSheet({
         onOpenChangeProp?.(next);
       }}
     >
+      {/* This was a bare <Button> with no onClick and no SheetTrigger around
+          it — a dead control on three separate pages (dashboard, connectors,
+          saved remotes), including inside the "no saved remotes yet" empty
+          state whose entire job is to open this sheet. */}
       {!hideTrigger && (
-        <Button variant="outline" size="sm" className="gap-1.5 text-xs">
+        <SheetTrigger
+          render={<Button variant="outline" size="sm" className="gap-1.5 text-xs" />}
+        >
           <Server className="size-3.5" /> Save Remote / Server
-        </Button>
+        </SheetTrigger>
       )}
-      <SheetContent className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
+      {/* `w-full` alone loses to the primitive's own `data-[side=right]:w-3/4`
+          on specificity, so the mobile sheet was 75% wide; matching the
+          variant is what actually makes it full-bleed on a phone. */}
+      <SheetContent className="gap-0 overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <HardDrive className="size-5 text-primary" /> Save Remote / Server Connection
@@ -119,10 +130,21 @@ export function SavedRemotesSheet({
             if (canSubmit) mutation.mutate();
           }}
         >
+          {/* The toast is gone in four seconds; a form that silently refuses
+              to save is worse than one that says why. */}
+          {mutation.isError && (
+            <InlineError
+              title="Could not save this remote"
+              error={mutation.error}
+              detail="Nothing was written — fix the field it names and submit again."
+            />
+          )}
+
           <div className="grid gap-1.5">
             <Label htmlFor="remote-name">Connection Name</Label>
             <Input
               id="remote-name"
+              className="font-mono text-sm"
               placeholder="e.g. prod-minio, nas-sftp, local-backup"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -152,6 +174,7 @@ export function SavedRemotesSheet({
                 <Label htmlFor="remote-endpoint">Endpoint URL (Optional for AWS S3)</Label>
                 <Input
                   id="remote-endpoint"
+                  className="font-mono text-sm"
                   placeholder="http://minio:9000"
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
@@ -162,6 +185,7 @@ export function SavedRemotesSheet({
                   <Label htmlFor="remote-bucket">Bucket / Prefix</Label>
                   <Input
                     id="remote-bucket"
+                    className="font-mono text-sm"
                     placeholder="my-bucket/folder"
                     value={bucketOrPath}
                     onChange={(e) => setBucketOrPath(e.target.value)}
@@ -171,6 +195,7 @@ export function SavedRemotesSheet({
                   <Label htmlFor="remote-region">Region</Label>
                   <Input
                     id="remote-region"
+                    className="font-mono text-sm"
                     placeholder="us-east-1"
                     value={region}
                     onChange={(e) => setRegion(e.target.value)}
@@ -181,6 +206,7 @@ export function SavedRemotesSheet({
                 <Label htmlFor="remote-access-key">Access Key ID</Label>
                 <Input
                   id="remote-access-key"
+                  className="font-mono text-sm"
                   placeholder="AKIAIOSFODNN7EXAMPLE"
                   value={accessKey}
                   onChange={(e) => setAccessKey(e.target.value)}
@@ -195,6 +221,7 @@ export function SavedRemotesSheet({
                 <Label htmlFor="remote-sftp-host">SFTP Host:Port</Label>
                 <Input
                   id="remote-sftp-host"
+                  className="font-mono text-sm"
                   placeholder="sftp.example.com:22"
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
@@ -204,6 +231,7 @@ export function SavedRemotesSheet({
                 <Label htmlFor="remote-sftp-path">Remote Path</Label>
                 <Input
                   id="remote-sftp-path"
+                  className="font-mono text-sm"
                   placeholder="/var/backups"
                   value={bucketOrPath}
                   onChange={(e) => setBucketOrPath(e.target.value)}
@@ -217,6 +245,7 @@ export function SavedRemotesSheet({
               <Label htmlFor="remote-file-path">Base Path</Label>
               <Input
                 id="remote-file-path"
+                className="font-mono text-sm"
                 placeholder="/mnt/storage/media"
                 value={bucketOrPath}
                 onChange={(e) => setBucketOrPath(e.target.value)}
@@ -233,10 +262,11 @@ export function SavedRemotesSheet({
               placeholder="e.g. env:MY_MINIO_SECRET or plain secret text"
               value={secretRef}
               onChange={(e) => setSecretRef(e.target.value)}
-              className="text-xs"
+              className="font-mono text-xs"
             />
             <p className="text-[11px] text-muted-foreground">
-              Store credentials as environment variable references (`env:VAR_NAME`) or secret tokens to keep them secure.
+              Store credentials as a reference — <span className="font-mono">env:VAR_NAME</span> or{" "}
+              <span className="font-mono">vault:path#key</span> — so the literal secret never lands in a job spec.
             </p>
           </div>
 

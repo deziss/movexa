@@ -41,8 +41,11 @@ export function AppSidebar() {
     <Sidebar collapsible="icon">
       <SidebarHeader>
         <Link href="/dashboard" className="flex items-center gap-2 px-2 py-1.5 transition-opacity hover:opacity-80">
-          <Boxes className="size-5 text-primary" />
-          <span className="text-sm font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
+          <span className="relative flex shrink-0 items-center justify-center">
+            <Boxes className="size-5 text-primary" />
+            <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-signal shadow-[0_0_6px_var(--signal)]" />
+          </span>
+          <span className="font-heading text-sm font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
             Movexa
           </span>
         </Link>

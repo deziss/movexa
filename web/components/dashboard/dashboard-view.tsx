@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { motion, useReducedMotion, type Variants } from "motion/react";
 import {
   Activity,
   ArrowRight,
@@ -40,25 +41,27 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { NewJobSheet } from "@/components/jobs/new-job-sheet";
 import { SavedRemotesSheet } from "@/components/connectors/saved-remotes-sheet";
+// Status colors now live in one place shared with /runs — see the doc
+// comment there for why they can't be per-view any more.
+import { runStatusBadge } from "@/components/runs/run-status-badge";
 
-function runStatusBadge(status: string) {
-  switch (status.toLowerCase()) {
-    case "completed":
-    case "done":
-      return <Badge className="bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25 border-emerald-500/30">Completed</Badge>;
-    case "running":
-      return <Badge className="bg-blue-500/15 text-blue-600 hover:bg-blue-500/25 border-blue-500/30 animate-pulse">Running</Badge>;
-    case "planned":
-      return <Badge variant="secondary">Planned</Badge>;
-    case "failed":
-      return <Badge variant="destructive">Failed</Badge>;
-    default:
-      return <Badge variant="outline">{status}</Badge>;
-  }
-}
+// One staggered reveal on load, per the frontend-design skill's guidance:
+// a single well-orchestrated entrance beats scattered per-element
+// micro-interactions. Distance and duration are small on purpose — this is
+// an operational dashboard someone checks a dozen times a day, not a
+// landing page; the animation should read as "polish," not "wait for it."
+const containerVariants: Variants = {
+  hidden: {},
+  show: { transition: { staggerChildren: 0.06 } },
+};
+const itemVariants: Variants = {
+  hidden: { opacity: 0, y: 8 },
+  show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] } },
+};
 
 export function DashboardView() {
   const [newJobOpen, setNewJobOpen] = useState(false);
+  const reduceMotion = useReducedMotion();
 
   const { data: jobs, isLoading: isLoadingJobs } = useQuery({
     queryKey: queryKeys.jobs,
@@ -112,15 +115,20 @@ export function DashboardView() {
   const recentRuns = runsList.slice(0, 6);
 
   return (
-    <div className="space-y-6">
+    <motion.div
+      className="space-y-6"
+      variants={containerVariants}
+      initial={reduceMotion ? "show" : "hidden"}
+      animate="show"
+    >
       {/* Header Banner */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <motion.div variants={itemVariants} className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+          <h1 className="font-heading flex items-center gap-2 text-2xl font-semibold tracking-tight">
             <LayoutDashboard className="size-6 text-primary" /> Dashboard
           </h1>
           <p className="text-sm text-muted-foreground">
-            Movexa high-performance data migration & storage orchestration metrics.
+            Migration jobs, live run progress, and connector health across your Movexa deployment.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -132,73 +140,87 @@ export function DashboardView() {
             All Runs <ArrowRight className="ml-1 size-3.5" />
           </Button>
         </div>
-      </div>
+      </motion.div>
 
       <NewJobSheet open={newJobOpen} onOpenChange={setNewJobOpen} hideTrigger />
 
       {/* KPI Cards Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="transition-colors hover:border-primary/40">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Migration Jobs</CardTitle>
-            <ListChecks className="size-4 text-primary" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{isLoadingJobs ? <Skeleton className="h-8 w-16" /> : totalJobsCount}</div>
-            <p className="mt-1 text-xs text-muted-foreground">Configured transfer definitions</p>
-          </CardContent>
-        </Card>
+        <motion.div variants={itemVariants}>
+          <Card className="transition-colors hover:border-primary/40">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-sm font-medium">Migration Jobs</CardTitle>
+              <ListChecks className="size-4 text-primary" />
+            </CardHeader>
+            <CardContent>
+              <div className="font-heading text-2xl font-semibold">
+                {isLoadingJobs ? <Skeleton className="h-8 w-16" /> : totalJobsCount}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Configured transfer definitions</p>
+            </CardContent>
+          </Card>
+        </motion.div>
 
-        <Card className="transition-colors hover:border-primary/40">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Active / Pending Runs</CardTitle>
-            <Activity className="size-4 text-blue-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2 text-2xl font-bold">
-              {isLoadingRuns ? (
-                <Skeleton className="h-8 w-16" />
-              ) : (
-                <>
-                  <span>{activeRunsCount}</span>
-                  {activeRunsCount > 0 && (
-                    <span className="relative flex size-2.5">
-                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
-                      <span className="relative inline-flex size-2.5 rounded-full bg-blue-500" />
-                    </span>
-                  )}
-                </>
-              )}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">{completedRunsCount} runs completed successfully</p>
-          </CardContent>
-        </Card>
+        <motion.div variants={itemVariants}>
+          <Card className="transition-colors hover:border-primary/40">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-sm font-medium">Active / Pending Runs</CardTitle>
+              <Activity className="size-4 text-signal" />
+            </CardHeader>
+            <CardContent>
+              <div className="font-heading flex items-center gap-2 text-2xl font-semibold">
+                {isLoadingRuns ? (
+                  <Skeleton className="h-8 w-16" />
+                ) : (
+                  <>
+                    <span>{activeRunsCount}</span>
+                    {activeRunsCount > 0 && (
+                      <span className="relative flex size-2.5">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-signal opacity-75" />
+                        <span className="relative inline-flex size-2.5 rounded-full bg-signal" />
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">{completedRunsCount} runs completed successfully</p>
+            </CardContent>
+          </Card>
+        </motion.div>
 
-        <Card className="transition-colors hover:border-primary/40">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Total Data Moved</CardTitle>
-            <HardDrive className="size-4 text-emerald-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{isLoadingRuns ? <Skeleton className="h-8 w-24" /> : formatBytes(totalBytesMoved)}</div>
-            <p className="mt-1 text-xs text-muted-foreground">Across all completed transfer runs</p>
-          </CardContent>
-        </Card>
+        <motion.div variants={itemVariants}>
+          <Card className="transition-colors hover:border-primary/40">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-sm font-medium">Total Data Moved</CardTitle>
+              <HardDrive className="size-4 text-emerald-500" />
+            </CardHeader>
+            <CardContent>
+              <div className="font-heading text-2xl font-semibold">
+                {isLoadingRuns ? <Skeleton className="h-8 w-24" /> : formatBytes(totalBytesMoved)}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Across all completed transfer runs</p>
+            </CardContent>
+          </Card>
+        </motion.div>
 
-        <Card className="transition-colors hover:border-primary/40">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Saved Remote Targets</CardTitle>
-            <Server className="size-4 text-amber-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{isLoadingRemotes ? <Skeleton className="h-8 w-16" /> : savedRemotesCount}</div>
-            <p className="mt-1 text-xs text-muted-foreground">S3, SFTP, Cloud & Database profiles</p>
-          </CardContent>
-        </Card>
+        <motion.div variants={itemVariants}>
+          <Card className="transition-colors hover:border-primary/40">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-sm font-medium">Saved Remote Targets</CardTitle>
+              <Server className="size-4 text-amber-500" />
+            </CardHeader>
+            <CardContent>
+              <div className="font-heading text-2xl font-semibold">
+                {isLoadingRemotes ? <Skeleton className="h-8 w-16" /> : savedRemotesCount}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">S3, SFTP, Cloud & Database profiles</p>
+            </CardContent>
+          </Card>
+        </motion.div>
       </div>
 
       {/* Main Dashboard Content Grid */}
-      <div className="grid gap-6 lg:grid-cols-3">
+      <motion.div variants={itemVariants} className="grid gap-6 lg:grid-cols-3">
         {/* Recent Runs Feed (2 columns) */}
         <Card className="lg:col-span-2">
           <CardHeader className="flex flex-row items-center justify-between pb-3">
@@ -351,7 +373,7 @@ export function DashboardView() {
             </CardContent>
           </Card>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

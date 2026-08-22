@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckCircle2, CircleDashed, Loader2, XCircle } from "lucide-react";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { RunStatus } from "@/lib/api";
 
@@ -40,41 +41,63 @@ export function PipelineStepper({ status }: { status: RunStatus | undefined }) {
   const { index: activeIndex, errored } = stageIndexFor(status);
   const terminal = status === "done" || status === "failed" || status === "cancelled";
 
+  // An unknown status is not the same fact as "Discover is in progress" —
+  // spinning the first stage while the run query is still in flight claimed
+  // a stage the run may not be in. Skeleton until we actually know.
+  if (status === undefined) {
+    return (
+      <div className="flex items-center gap-2" aria-busy>
+        {STAGES.map((stage) => (
+          <div key={stage} className="flex flex-1 flex-col items-center gap-1.5 last:flex-initial">
+            <Skeleton className="size-5 rounded-full" />
+            <Skeleton className="h-3 w-12" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
-    <div className="flex items-center">
+    <ol className="flex items-center" aria-label="Run pipeline progress">
       {STAGES.map((stage, i) => {
         const done = i < activeIndex || (i === activeIndex && status === "done");
         const isActive = i === activeIndex && !done;
         const isErrored = isActive && errored && terminal;
+        // In-flight, not merely selected: signal (cyan), never primary.
+        const isLive = isActive && !isErrored;
 
         return (
-          <div key={stage} className="flex flex-1 items-center last:flex-initial">
-            <div className="flex flex-col items-center gap-1">
+          <li key={stage} className="flex flex-1 items-center last:flex-initial">
+            <div className="flex flex-col items-center gap-1" aria-current={isActive ? "step" : undefined}>
               {isErrored ? (
                 <XCircle className="size-5 text-destructive" />
               ) : done ? (
                 <CheckCircle2 className="size-5 text-primary" />
-              ) : isActive ? (
-                <Loader2 className="size-5 animate-spin text-primary" />
+              ) : isLive ? (
+                <Loader2 className="size-5 animate-spin text-signal" />
               ) : (
                 <CircleDashed className="size-5 text-muted-foreground" />
               )}
               <span
                 className={cn(
-                  "text-xs",
-                  done || isActive ? "font-medium text-foreground" : "text-muted-foreground",
-                  isErrored && "text-destructive",
+                  "font-heading text-xs",
+                  done ? "font-medium text-foreground" : "text-muted-foreground",
+                  isLive && "font-medium text-signal",
+                  isErrored && "font-medium text-destructive",
                 )}
               >
                 {stage}
+              </span>
+              <span className="sr-only">
+                {isErrored ? "stopped" : done ? "complete" : isLive ? "in progress" : "not started"}
               </span>
             </div>
             {i < STAGES.length - 1 && (
               <div className={cn("mx-2 h-px flex-1", done ? "bg-primary" : "bg-border")} />
             )}
-          </div>
+          </li>
         );
       })}
-    </div>
+    </ol>
   );
 }
