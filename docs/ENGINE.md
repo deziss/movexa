@@ -16,9 +16,36 @@ Discover ─▶ Plan ─▶ Transfer ─▶ Verify ─▶ (Rollback on abort / f
 - **Verify** is Merkle-aware and layered: L0 (size, always) → L1 (content — the Merkle root is rolled up from the per-chunk leaves already computed *during* transfer, so this is nearly free and pinpoints exactly which chunk is bad) → L2 (permissions/mtime/uid/gid) → L3 (xattr/ACL). A bad leaf re-enqueues *only that chunk*, not the whole item; `--repair` does this on demand against an already-completed run.
 - **Rollback** runs an inverse journal on abort or a fatal verify failure when `--atomic` was requested: `AbortMultipartUpload` for S3, delete-created-partials for local/sftp, `Snapshotter.Rollback` where the connector implements it (no Phase 1 connector does, so Phase 1 rollback is "delete what this run created, report anything it can't undo" — a documented limitation, not a silent one). `movexa gc --older-than 168h` separately sweeps abandoned partials/multipart uploads that were never cleaned up (e.g. the process was killed before rollback could run).
 
+## Client-side encryption: which unit every number is in
+
+`internal/crypto` is the construction (envelope-encrypted per-run DEK, 1 MiB framed AES-256-GCM/ChaCha20-Poly1305, reuse-safe nonce). `internal/engine/crypto.go` is the only place that decides a run is encrypted, and it decides it once, inside the engine: every stage reads the source through a `crypto.SourceSession`, a `connector.Session` whose `Stat` reports ciphertext sizes and whose `NewReader` yields framed ciphertext. `pkg/connector` and `pkg/transport` do not know encryption exists — a transport is a faithful byte-mover, so wrapping the source is the whole integration.
+
+The correctness risk is not the crypto, it is **units**. Framing overhead is ~0.003% but not uniform (one header + tag per 1 MiB frame), so a byte count is only meaningful with its unit attached. The repo's rule:
+
+| Quantity | Unit |
+|---|---|
+| `Plan.Items[].Bytes`, `Plan.TotalBytes`, `min_size`/`max_size` filters, `plan_items.size` | **plaintext** — the operator's own file sizes |
+| `Plan.WireBytes`, `runs.total_bytes`, `runs.bytes_done`, `transfer_items.size`/`chunk_size`, `chunk_state.offset_b`/`length_b`, every digest | **ciphertext** — what the destination actually holds |
+
+Two consequences that are easy to get wrong and are pinned by tests in `internal/engine/crypto_test.go`:
+
+- **`diff` compares raw sizes and reports converted ones.** On an encrypted run the destination holds ciphertext, so the create/update/skip decision must compare the ciphertext view's size against the destination's size directly. Converting the source size to plaintext *for the comparison* makes a correctly-copied file look wrong forever, so the job re-copies everything on every subsequent run and never converges. Conversion belongs on the reported number only.
+- **`runs.total_bytes` is the ciphertext total** because `Transfer` accumulates `bytes_done` from `transfer_items.size`. Mixing a plaintext total with a ciphertext done-count makes `movexa status` report a finished transfer at over 100%.
+
+Two more deliberate choices:
+
+- **Chunk boundaries land on frame boundaries.** `crypto.EncryptedLayout` rounds the engine's chunk size *up* to whole 1 MiB frames, because otherwise the transport would request a destination range starting in the middle of an authenticated frame and nothing could answer it. For the same reason an encrypted `multipart` job cannot leave the part size for `transports/multipart` to choose — its clamp to S3's 5 MiB minimum produces non-frame-aligned parts — so the engine supplies one (its 8 MiB floor already clears 5 MiB).
+- **`VerifyRun` deliberately does not wrap the source** and needs no KEK. Transfer digests were computed over ciphertext, `item.Size` is a ciphertext size, so verification re-hashes the destination raw and matches. A worker can verify — and an operator audit — runs whose keys live on another machine.
+
+Item identity is *derived*, not stored: `ItemIdentity(runID, key)` via BLAKE3 DeriveKey. `transfer_items.id` is DB-generated and the bulk insert uses `COPY` (which returns no ids), so Plan and a resuming process could not otherwise agree on an identity without a round trip; deriving it from the key string means the same key at the same run recovers the same identity, which is what makes encrypted resume land on the frames the crashed attempt wrote.
+
+A run's wrapped key is persisted in `runs.key_envelope`, written by `SetRunPlanned` itself rather than a separate statement — a run must never be claimable before its key is durable, or a crash converts into unrecoverable ciphertext. The KEK is never persisted anywhere: it is a `env:`/`file:`/`vault:` reference resolved at run time, so **losing the KEK is permanent data loss** by design (see README and `docs/DEFERRED.md`).
+
 ## The transport selector
 
 `internal/selector.Select(Profile) (Transport, Reason)` is a deterministic, scored rule table — not a black box. Roughly: same-backend server-side copy scores highest (zero bytes traverse Movexa); a destination that supports multipart with a large file scores next; continuous-mode jobs prefer a live-sync transport (not registered in Phase 1, so this rule is a no-op today); WAN + NAT-both prefers croc; POSIX-both-ends-on-LAN prefers rsync; the generic `stream` transport is the always-available floor. Every decision is persisted on `runs.decision` as JSON and is exactly what `movexa plan --explain` prints — this determinism is also what will let a future AI advisor tune the score weights from real run outcomes without changing the decision *shape*.
+
+One rule is a correctness gate rather than a preference: `transport.Profile.Encrypt` disqualifies server-side copy, because a transport that never reads the bytes cannot encrypt them. `checkTransportEncryptable` in `internal/engine/crypto.go` additionally refuses an explicit `transport: servercopy` or `transport: rsync` pin on an encrypting job — `ErrTransportCannotEncrypt` — rather than quietly shipping plaintext under a spec that said encrypt.
 
 ## Resume: destination is authoritative, Postgres is a reconciled hint
 
@@ -36,4 +63,6 @@ On worker start, or an explicit `movexa resume`:
 
 ## Postgres schema (summary)
 
-`jobs` → `runs` (status, transport, decision, worker_id, lease_expires) → `plan_items` (op, reason) and `transfer_items` (status, dst_temp = the resume handle — a partial file path or an S3 UploadId) → `chunk_state` (per-part status/digest/etag, chunked and multipart items only). Plus `blocks` (dedup index), `verifications` (per-level results), `connector_config` (secret *references* only), and `audit_log`. Full DDL: `internal/store/migrations/0001_core.up.sql`.
+`jobs` → `runs` (status, transport, decision, worker_id, lease_expires, key_envelope) → `plan_items` (op, reason) and `transfer_items` (status, dst_temp = the resume handle — a partial file path or an S3 UploadId) → `chunk_state` (per-part status/digest/etag, chunked and multipart items only). Plus `blocks` (dedup index), `verifications` (per-level results), `connector_config` (secret *references* only), and `audit_log`. Full DDL: `internal/store/migrations/0001_core.up.sql`.
+
+`runs.key_envelope` (migration `000004_key_envelope`) holds the wrapped data key for an encrypted run and NULL otherwise — the only key material Movexa stores. It is a dedicated column rather than another field inside `runs.decision`'s JSONB because it is written and read on a different axis from the selector decision (every resume reads it, nothing selects on it), and because a nullable bytea is auditable with one predicate. It has no index: nothing queries by it.

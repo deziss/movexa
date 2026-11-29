@@ -72,6 +72,31 @@ movexa verify --last         # re-check content + metadata
 
 Job specs can also be written in HCL — `movexa plan job.hcl` / `movexa run job.hcl` dispatch automatically on a `.hcl` extension, decoding into the exact same job spec as YAML (see `internal/spec/hcl.go`). The REST API's `POST /jobs` still accepts YAML/JSON bodies only.
 
+### Encrypting what lands at the destination
+
+Add an `encryption` block and Movexa encrypts every byte before it leaves — the destination holds ciphertext, and the plaintext is recoverable only with your key:
+
+```yaml
+version: "1"
+name: secret-move
+source: { uri: "file:///srv/private" }
+dest:   { uri: "s3://backup/private" }
+mode: oneshot
+encryption:
+  enabled: true
+  kek: env:MOVEXA_KEK     # required; a secret *reference*, never the key itself
+  # cipher: chacha20-poly1305  # optional; default aes-256-gcm
+```
+
+`kek` is a reference in the same grammar connectors use for credentials (`env:`, `file:`, `vault:`), so the key never enters the jobs table, the plan output, or a log. `aes-256-gcm` is the default because AES-NI makes it faster than the alternative; choose `chacha20-poly1305` on hardware without AES-NI.
+
+What that means operationally:
+
+- **Lose the KEK and the data is gone.** Movexa never sees it, stores no copy, and offers no escrow or re-key path — re-keying would strand ciphertext already written. `movexa plan` and `movexa status` print that a job is encrypted so the state is visible.
+- Workers can **verify** an encrypted run without being able to read it: stored digests are over ciphertext, so integrity checks need no key. Put the KEK on the machine that plans and transfers, not on every box that audits.
+- `transports/servercopy` and `transports/rsync` move bytes without reading them, so they cannot encrypt. The selector never picks servercopy for an encrypting job, and pinning either one is a hard error rather than a silent plaintext copy.
+- Sizes are reported in the unit you'd expect where you'd expect them: the plan lists your file sizes, progress counts the bytes actually written (~0.003% larger, which `movexa plan` states separately).
+
 ## CLI reference
 
 | Command | Purpose |
