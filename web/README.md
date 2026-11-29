@@ -53,14 +53,16 @@ a real deployment with untrusted clients.
 
 ## Typed API client
 
-`lib/api.ts` is a hand-written fetch client typed against the documented
-Phase 1 REST contract (see repo root `docs/ARCHITECTURE.md` "Surfaces" and
-`docs/ROADMAP.md`). There's no live `openapi.yaml` to codegen from yet, so
-this is intentionally hand-written rather than generated — types mirror the
-JSON shapes in that contract, with a couple of documented, clearly-commented
-inferences where the contract didn't fully spell out a shape (e.g.
-`PlanItem`, and the extra `id`/`created_at` fields a stored `Job` needs
-beyond the `JobSpec` POST body).
+`lib/api.ts` is a hand-written fetch client typed against the REST contract in
+the repo root's `api/openapi.yaml`, served live by the server at
+`GET /api/v1/openapi.yaml`. It is still hand-written rather than generated: the
+`typescript-eslint`/TypeScript 7 breakage documented below already blocks the
+lint step a generated client would have to pass, and swapping in codegen means
+choosing a generator with that fixed. The types mirror the JSON shapes in the
+contract, with a couple of documented, clearly-commented inferences where the
+contract didn't fully spell out a shape (e.g. `PlanItem`, and the extra
+`id`/`created_at` fields a stored `Job` needs beyond the `JobSpec` POST body) —
+both now modelled explicitly in the document, so those comments are historical.
 
 ## Known toolchain friction: `pnpm lint` currently fails
 

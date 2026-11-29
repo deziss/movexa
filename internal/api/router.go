@@ -15,15 +15,20 @@ import (
 // POST /api/v1/auth/login — everything else, reads included, requires a
 // bearer token: this is a private orchestration API, not a public one.
 //
-// The unauthenticated set is seven routes as of Phase 7: /healthz, /readyz,
-// /metrics, POST /api/v1/auth/login, and the three /api/v1/auth/saml/* routes
-// (see the comment on them below for why each one has to be).
+// The unauthenticated set is eight routes as of Phase 7: /healthz, /readyz,
+// /metrics, GET /api/v1/openapi.yaml, POST /api/v1/auth/login, and the three
+// /api/v1/auth/saml/* routes (see the comment on them below for why each one
+// has to be).
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
+	// The API's own contract, served by the server that implements it, so a
+	// client can codegen against a live deployment instead of a copy that has
+	// since drifted. Unauthenticated on the same reasoning as /metrics.
+	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPISpec)
 
 	// Global robustness middlewares
 	withRobustness := func(h http.Handler) http.Handler {

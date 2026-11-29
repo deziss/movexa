@@ -1,0 +1,1516 @@
+# Movexa REST API — machine-readable contract.
+#
+# This document is checked, not decorative. TestOpenAPICoversEveryRegisteredRoute
+# in internal/api/openapi_test.go parses the patterns registered in
+# internal/api/router.go (and the path constants the router refers to by name)
+# and fails if any route+method is missing here, is present here but not
+# registered, or is documented as unauthenticated when the router wraps it in
+# Auth. Adding a route without documenting it breaks the build; so does
+# documenting one that was removed.
+#
+# Two things worth knowing before reading the schemas:
+#
+#   - Byte units. When a run is encrypted, every size attached to a *transfer*
+#     (runs.total_bytes, runs.bytes_done, transfer_items.size, chunk offsets) is
+#     CIPHERTEXT, while a job spec's size filters and a plan item's `bytes` /
+#     `size` are PLAINTEXT. `encrypted: true` on a run or a plan response says
+#     which side you are on. docs/ENGINE.md holds the full table and why.
+#   - Secrets are references. Nothing in a spec or a response carries a
+#     credential or a key: `secret` and `encryption.kek` name where the value
+#     lives (`env:VAR`, `file:///path`, `vault:path#key`) and are resolved out
+#     of band at run time.
+openapi: 3.1.0
+info:
+  title: Movexa API
+  version: 1.0.0
+  description: |
+    Movexa is a universal data-migration orchestrator. This is its private
+    orchestration API — the same surface the `movexa` CLI drives, over
+    `internal/engine` and `internal/store`.
+
+    Every route under `/api/v1` requires a bearer token except the identity
+    entry points and this document's own URL. `POST /api/v1/auth/login` and the
+    three `/api/v1/auth/saml/*` routes are unauthenticated because they are
+    where a credential is first established, not because they were overlooked.
+
+    Tenant scoping: a credential is either bound to one tenant or — only for
+    the static `MOVEXA_API_TOKEN` — cross-tenant. A cross-tenant caller may
+    narrow itself to one tenant with `?tenant=<id|name>`; a tenant-bound caller
+    is refused with 403 for sending it. Reading a resource that belongs to
+    another tenant is indistinguishable from reading one that does not exist:
+    both are the same 404, deliberately.
+  license:
+    name: AGPL-3.0-or-later
+    identifier: AGPL-3.0-or-later
+
+servers:
+  - url: http://localhost:8080
+    description: Default `movexa serve` address.
+
+tags:
+  - name: health
+    description: Liveness, readiness and metrics. Unauthenticated.
+  - name: auth
+    description: Credential exchange (LDAP password, OIDC token, SAML assertion).
+  - name: jobs
+    description: Job definitions — a stored JobSpec plus its schedule.
+  - name: runs
+    description: "One execution of a job: plan, transfer, verify, resume, repair."
+  - name: catalog
+    description: In-process registered connector schemes and transport names.
+  - name: connector-configs
+    description: Named, reusable, tenant-owned connector configurations.
+  - name: endpoints
+    description: Ad-hoc listing of a URI, for a file-picker style UI.
+  - name: audit
+    description: The journal of mutating operations, per tenant.
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealthz
+      tags: [health]
+      summary: Liveness
+      description: The process is up. Does not touch the database.
+      security: []
+      responses:
+        "200":
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+
+  /readyz:
+    get:
+      operationId: getReadyz
+      tags: [health]
+      summary: Readiness
+      description: Pings the database under a 3s deadline.
+      security: []
+      responses:
+        "200":
+          description: Database reachable.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ready }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [health]
+      summary: Prometheus exposition
+      description: |
+        The same `internal/observ` registry the in-process worker records into,
+        so a `movexa serve`'s counters reflect its own activity rather than a
+        second, disconnected counter set. Prometheus text format, not JSON.
+        Unauthenticated because that is what a scraper expects; put it behind a
+        proxy if that is not acceptable to you.
+      security: []
+      responses:
+        "200":
+          description: Prometheus text exposition.
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /api/v1/openapi.yaml:
+    get:
+      operationId: getOpenAPIDocument
+      tags: [health]
+      summary: This document
+      description: |
+        The contract itself, served by the server that implements it, so a
+        client can codegen against a running deployment instead of a copy that
+        may have drifted. Unauthenticated, like `/metrics`.
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI 3.1 document.
+          content:
+            application/yaml:
+              schema: { type: string }
+
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      tags: [auth]
+      summary: Exchange directory credentials for a bearer token
+      description: |
+        Unauthenticated by necessity — this is where the password is first
+        presented. Performs one LDAP bind and mints one of the HMAC JWTs every
+        other route already verifies, so there is no second session format to
+        implement.
+
+        501 when LDAP is not configured; 503 when it is configured but
+        `MOVEXA_JWT_SECRET` is unset (no verifiable token could be issued) or
+        the directory is unreachable. A valid password whose entry resolves to
+        no known tenant is a 403, not a 401 — the credential was correct, and
+        saying so sends the operator to the right bug. An empty password is
+        refused before the directory is contacted at all, because an
+        unauthenticated LDAP bind succeeds on a default OpenLDAP.
+
+        A minted token cannot be revoked before it expires, so
+        `MOVEXA_LOGIN_TOKEN_TTL` (default 1h, clamped to at most 12h) is the
+        exposure window after an account is disabled.
+
+        Rate limited per IP far more tightly than the rest of the API.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Authenticated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LoginResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /api/v1/auth/saml/metadata:
+    get:
+      operationId: getSAMLMetadata
+      tags: [auth]
+      summary: This deployment's SAML SP metadata
+      description: |
+        Public by design: it is the document an operator hands their IdP, and
+        every value in it (entity ID, ACS URL, public certificate) is something
+        the IdP must know. Served as `application/xml` rather than the
+        registered `application/samlmetadata+xml` because several IdP metadata
+        importers reject the registered type and none rejects this one. 501 when
+        SAML is not configured. Audited, and therefore rate-limited per IP like
+        a login route: an unauthenticated route that writes an audit row is an
+        audit-log-stuffing primitive.
+      security: []
+      responses:
+        "200":
+          description: SP metadata document.
+          content:
+            application/xml:
+              schema: { type: string }
+        "500": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+
+  /api/v1/auth/saml/login:
+    get:
+      operationId: startSAMLLogin
+      tags: [auth]
+      summary: Start an SP-initiated SAML login
+      description: |
+        303 redirect to the IdP carrying a freshly minted AuthnRequest. The
+        request ID remembered here is what the ACS checks the eventual response
+        against, so an ACS without this route has no reachable success path —
+        with `MOVEXA_SAML_ALLOW_IDP_INITIATED` off (the default, and the only
+        setting with replay protection) every assertion would be rejected.
+      security: []
+      parameters:
+        - name: relay_state
+          in: query
+          required: false
+          description: |
+            Opaque value the IdP echoes back. Caller-supplied, never redirected
+            to, and restricted to unreserved URL characters before it is
+            interpolated into the request.
+          schema: { type: string }
+      responses:
+        "303": { description: Redirect to the IdP. }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /api/v1/auth/saml/acs:
+    post:
+      operationId: samlACS
+      tags: [auth]
+      summary: Assertion Consumer Service
+      description: |
+        The IdP POSTs a signed `SAMLResponse` here; a verified one is exchanged
+        for a bearer token exactly the way `POST /api/v1/auth/login` does. What
+        stands in for a bearer token is the XML-DSig signature check against the
+        operator-supplied IdP certificate (SHA-256 or better), a mandatory
+        audience, bearer confirmation bound to this SP, and single-use
+        `InResponseTo` matching so a captured response cannot be replayed.
+
+        The raw response is a credential for as long as it is valid, so it never
+        reaches a log line or an audit row — not the base64, not the decoded
+        XML, not an excerpt.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [SAMLResponse]
+              properties:
+                SAMLResponse: { type: string, description: Base64 SAMLResponse XML. }
+      responses:
+        "200":
+          description: Assertion accepted, token issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LoginResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /api/v1/jobs:
+    post:
+      operationId: createJob
+      tags: [jobs]
+      summary: Create a job
+      description: |
+        The body is a raw JobSpec, not a wrapper object — the same document
+        `movexa run -f job.yaml` takes, decoded by the same code, with the same
+        defaults and validation.
+
+        Format is chosen by `Content-Type`: anything containing `hcl`
+        (`application/hcl`, `text/hcl`) is parsed as HCL and everything else as
+        YAML or JSON. There is deliberately no sniffing: an HCL body sent as
+        `application/json` fails as invalid JSON rather than being quietly
+        accepted. `PUT /api/v1/jobs/{id}` negotiates identically, and a bad
+        spec is the same 400 envelope whichever format it was written in.
+
+        A cross-tenant caller without `?tenant=` writes into the server's
+        default tenant, or gets 409 if that tenant name does not resolve.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      requestBody:
+        required: true
+        content:
+          application/yaml:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+          application/json:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+          application/hcl:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+      responses:
+        "201":
+          description: Created. Full detail is one `GET /api/v1/jobs/{id}` away.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateJobResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listJobs
+      tags: [jobs]
+      summary: List jobs
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: Jobs in scope.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Job" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /api/v1/jobs/{id}:
+    get:
+      operationId: getJob
+      tags: [jobs]
+      summary: Fetch one job
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateJob
+      tags: [jobs]
+      summary: Replace a job's spec
+      description: |
+        Whole-spec replacement, not a patch. Accepts the same formats as
+        `POST /api/v1/jobs`. There is no PATCH: a partial JobSpec is ambiguous
+        about list fields such as `filters.include`, which a client would
+        otherwise have to guess the merge rule for. A job belonging to another
+        tenant matches zero rows and is a 404, never a 403 and never a 500.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/Tenant"
+      requestBody:
+        required: true
+        content:
+          application/yaml:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+          application/json:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+          application/hcl:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+      responses:
+        "200":
+          description: Updated job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteJob
+      tags: [jobs]
+      summary: Delete a job definition
+      description: Does not touch runs already created from it.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/v1/jobs/{id}/plan:
+    post:
+      operationId: planJob
+      tags: [jobs]
+      summary: Plan a run (dry run — no bytes move)
+      description: |
+        Creates a run, materializes its plan synchronously, and returns it.
+        Unlike a transfer there is nothing to wait for, so this needs no
+        polling; the run stays in `planned` for a follow-up
+        `POST /api/v1/jobs/{id}/runs` to pick up. 422 when planning genuinely
+        fails (an unreachable endpoint, a transport that cannot carry the job).
+
+        `total_bytes` is the sum of the caller's own, plaintext file sizes;
+        `wire_bytes` is what the destination actually grows by. They differ only
+        when `encrypted` is true.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: Materialized plan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /api/v1/jobs/{id}/runs:
+    post:
+      operationId: createRun
+      tags: [jobs]
+      summary: Plan and launch a transfer
+      description: |
+        Plans, claims the run, and hands the transfer to a background worker;
+        answers as soon as the claim succeeds. An HTTP handler can never block
+        on a full transfer, so a run launched here is always asynchronous —
+        `detach` is accepted for naming parity with `movexa run --detach` and
+        has no effect. A failed claim (another worker holds a live lease) is a
+        409 and nothing was transferred.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/Tenant"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateRunRequest" }
+      responses:
+        "202":
+          description: Accepted and running in the background.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateRunResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs:
+    get:
+      operationId: listRuns
+      tags: [runs]
+      summary: List runs
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - name: job_id
+          in: query
+          required: false
+          description: Restrict to one job. A job id outside your scope yields an empty list, not that job's runs.
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/RunStatus" }
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Runs in scope, capped by `limit` (default 50).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Run" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}:
+    get:
+      operationId: getRun
+      tags: [runs]
+      summary: Fetch one run
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}/plan:
+    get:
+      operationId: getRunPlan
+      tags: [runs]
+      summary: The run's materialized plan, paginated
+      description: |
+        The persisted `plan_items` rows. On an encrypted run, compare `size`
+        here (plaintext) against `GET /api/v1/runs/{id}/items`' `size` (the
+        ciphertext the destination holds) to see the framing overhead.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of plan items.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PagedPlanItem" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}/items:
+    get:
+      operationId: getRunItems
+      tags: [runs]
+      summary: The run's transfer items, paginated
+      description: |
+        The durable, resumable unit of work. `bytes_done / size` is the honest
+        progress ratio for an encrypted run, because `size` here is ciphertext
+        and matches the run's own `total_bytes`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of transfer items.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PagedTransferItem" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}/verify:
+    get:
+      operationId: getRunVerifications
+      tags: [runs]
+      summary: The run's verification results
+      description: |
+        One row per verification pass per item. `expected` and `actual` are hex
+        digests, and on an encrypted run both are digests of ciphertext — which
+        is exactly why verification still works without the key: nothing about
+        it needs the plaintext.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: Verification results.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Verification" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}/cancel:
+    post:
+      operationId: cancelRun
+      tags: [runs]
+      summary: Cancel a run
+      description: |
+        Claims the run first. A run under a genuinely live lease is being worked
+        right now and there is no way to interrupt that in-flight work, so it is
+        not canceled — that is the 409. The same 409 answers a run in another
+        tenant, so this route cannot be used to tell the two apart.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: Canceled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AsyncRunResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}/resume:
+    post:
+      operationId: resumeRun
+      tags: [runs]
+      summary: Resume an interrupted run
+      description: |
+        Claims synchronously — a caller deserves an immediate, honest answer if
+        that fails, and a claim failure must never be recorded as though the run
+        itself failed — then reconciles against the destination and transfers in
+        the background. Verification is always forced to `checksum` level on a
+        resume regardless of the job spec: a silently corrupt resume is worse
+        than a slow one.
+
+        `status` describes what was dispatched, not the outcome.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "202":
+          description: Dispatched.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AsyncRunResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}/repair:
+    post:
+      operationId: repairRun
+      tags: [runs]
+      summary: Re-verify, and re-transfer what no longer matches
+      description: |
+        Verifies every item and re-transfers the ones that fail. The run claims
+        itself inside the background work, so a claim failure surfaces there and
+        is deliberately not recorded as a run failure: retry, nothing was
+        touched.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RepairRequest" }
+      responses:
+        "202":
+          description: Dispatched.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AsyncRunResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
+  /api/v1/runs/{id}/progress:
+    get:
+      operationId: streamRunProgress
+      tags: [runs]
+      summary: Run progress as Server-Sent Events
+      description: |
+        One `Run` JSON snapshot per event, in the identical shape
+        `GET /api/v1/runs/{id}` returns — so there is one run-progress contract
+        in this API, not two. The stream closes once the run reaches a terminal
+        status (`done`, `failed`, `cancelled`, `rolledback`).
+
+        Tenant scope is resolved before the first byte is written, because once
+        SSE headers are out there is no honest way to report a 403/404: an
+        out-of-scope run id gets a real 404 rather than an open stream that
+        merely never yields data. If the run disappears mid-stream the server
+        emits a named `error` event and closes.
+
+        Phase 1 polls the store once a second rather than subscribing to
+        `internal/bus`, which has no Subscribe surface yet. The wire format is
+        the contract; the polling is an implementation detail.
+
+        `EventSource` cannot set an Authorization header, which is why `Auth`
+        also accepts `?token=` on every route. Prefer the header where you
+        control the client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: |
+            A `text/event-stream`. Unnamed `data:` events each carry one Run
+            snapshot; one named `error` event may end the stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  SSE framing. Example:
+
+                    data: {"id":"...","status":"running","total_bytes":1048612,"encrypted":true}
+
+                    event: error
+                    data: {"error":"run ...: no rows in result set"}
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
+  /api/v1/connectors:
+    get:
+      operationId: listConnectors
+      tags: [catalog]
+      summary: List registered connector schemes
+      description: |
+        These are in-process registered *schemes*, not persisted named
+        configurations — a different resource from `/api/v1/connector-configs`,
+        which is why the two are namespace-separate rather than nested.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: Every registered scheme.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Connector" }
+
+  /api/v1/connectors/{scheme}:
+    get:
+      operationId: getConnector
+      tags: [catalog]
+      summary: One connector scheme's capabilities
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: scheme
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: The scheme.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connector" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/v1/transports:
+    get:
+      operationId: listTransports
+      tags: [catalog]
+      summary: List registered transport names
+      description: |
+        A transport cannot carry an encrypted job unless it can transform bytes
+        as it moves them; the selector refuses the combination rather than
+        quietly writing plaintext to a destination the caller believes is
+        encrypted.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: Every registered transport.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Transport" }
+
+  /api/v1/connector-configs:
+    post:
+      operationId: createConnectorConfig
+      tags: [connector-configs]
+      summary: Create a named connector configuration
+      description: |
+        `secret_ref` is a reference (`env:`, `file:`, `vault:`), never a value.
+        Names are unique per (tenant, name), so two tenants can each own
+        `prod-s3` and a conflict never reveals that somebody else took the name.
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateConnectorConfigRequest" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorConfig" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listConnectorConfigs
+      tags: [connector-configs]
+      summary: List named connector configurations
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: Configurations in scope.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ConnectorConfig" }
+
+  /api/v1/connector-configs/{name}:
+    get:
+      operationId: getConnectorConfig
+      tags: [connector-configs]
+      summary: Fetch one named connector configuration
+      description: |
+        A name this tenant does not own gives the same 404 as a name nobody
+        owns. A cross-tenant caller naming a config two tenants share gets 409
+        rather than an arbitrary one of them.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ConnectorConfigName"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: The configuration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorConfig" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteConnectorConfig
+      tags: [connector-configs]
+      summary: Delete one named connector configuration
+      security:
+        - BearerAuth: []
+        - OperatorRole: []
+      parameters:
+        - $ref: "#/components/parameters/ConnectorConfigName"
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "204": { description: Deleted. }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/v1/endpoints/ls:
+    get:
+      operationId: endpointsLs
+      tags: [endpoints]
+      summary: List one level of a URI
+      description: |
+        Opens the URI and lists it non-recursively — a file picker's backend.
+        `truncated` means the 5000-entry cap was hit before the listing
+        finished, so `count` is a floor rather than the size of the tree.
+        502 when the endpoint or the listing itself fails, which is an upstream
+        problem rather than a malformed request.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: uri
+          in: query
+          required: true
+          description: Any connector URI, e.g. `file:///data/src` or `s3://bucket/prefix`.
+          schema: { type: string }
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: The listing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EndpointsLsResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+
+  /api/v1/audit-logs:
+    get:
+      operationId: listAuditLogs
+      tags: [audit]
+      summary: The requesting tenant's audit journal
+      description: |
+        Scoped directly on `audit_log.tenant_id`. Without that, any
+        authenticated caller of any tenant could read every other tenant's
+        actor names, action names and target ids off this route.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - name: target
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 100, minimum: 1 }
+      responses:
+        "200":
+          description: Audit rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditLog" }
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        `Authorization: Bearer <token>`, or `?token=<token>` for clients that
+        cannot set a header (`EventSource`). Three credential kinds are
+        accepted, by three strictly separate verifiers with disjoint algorithm
+        allow-lists — never one verifier that picks a key by looking at the
+        token's own `alg` header, which is the algorithm-confusion attack: an
+        attacker signs a token of their choosing with the issuer's *public* key
+        as an HMAC secret.
+          1. the static `MOVEXA_API_TOKEN`, constant-time compared. The local
+             break-glass credential; the only cross-tenant principal and the
+             only thing that can produce `admin`.
+          2. an HMAC JWT signed with `MOVEXA_JWT_SECRET` (HMAC algorithms only).
+             Must carry a `tenant_id` claim, or the request is refused — a
+             token that forgot its tenant is not a token that reaches every
+             tenant.
+          3. an OIDC ID token verified against the configured issuer's JWKS
+             (RS/PS/ES only, `alg: none` rejected outright). 503, not 401, when
+             the issuer is unreachable: the token may be perfectly valid and a
+             401 would send an operator hunting a credential bug.
+    OperatorRole:
+      type: apiKey
+      in: header
+      name: X-Movexa-Operator
+      description: |
+        Not a credential — a marker for the route's *second* requirement,
+        `RequireRole("operator")`, which the bearer token above must satisfy.
+        `admin` satisfies every role check and only `MOVEXA_API_TOKEN` can
+        produce it: no external identity provider may grant it, so "can create
+        a group in the corporate IdP" cannot become "controls every mutating
+        route". Send nothing in this header; it exists so generated clients
+        render the requirement instead of silently omitting it.
+
+  parameters:
+    Tenant:
+      name: tenant
+      in: query
+      required: false
+      description: |
+        Accepted only from a cross-tenant credential (i.e. `MOVEXA_API_TOKEN`)
+        and only to narrow that caller to one tenant; a tenant-bound token is
+        refused with 403 for sending it. Accepts a tenant id or a tenant name. A
+        mutating route called by a cross-tenant caller without it writes into
+        the server's default tenant, or 409s when that name does not resolve.
+      schema: { type: string }
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: Job UUID. A job in another tenant is a 404.
+      schema: { type: string, format: uuid }
+    RunId:
+      name: id
+      in: path
+      required: true
+      description: Run UUID. Runs carry no tenant column of their own and are scoped by joining through their job.
+      schema: { type: string, format: uuid }
+    ConnectorConfigName:
+      name: name
+      in: path
+      required: true
+      description: Configuration name, unique within the tenant.
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size. A non-positive or unparseable value falls back to the route's default.
+      schema: { type: integer, minimum: 1 }
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema: { type: integer, minimum: 0, default: 0 }
+
+  responses:
+    Error:
+      description: |
+        Every failure is `{"error": "<message>"}` — one envelope for every
+        status including 5xx, so a client has exactly one error shape to parse.
+        Cross-tenant access is reported as 404 (or the same 409 a lease conflict
+        gives), never as 403, precisely so the API cannot be used to discover
+        which ids other tenants own.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          maxLength: 256
+          description: Length-capped because this string lands in the audit log on a failed attempt, on an unauthenticated route.
+        password: { type: string, maxLength: 1024 }
+
+    LoginResponse:
+      type: object
+      required: [token, token_type, expires_at, sub, roles]
+      properties:
+        token: { type: string, description: HS256 JWT to present as a bearer token. }
+        token_type: { type: string, const: Bearer }
+        expires_at: { type: string, format: date-time }
+        sub: { type: string }
+        roles:
+          type: array
+          items: { type: string }
+          description: Never contains `admin`; no directory group or IdP claim can mint it.
+
+    SecretRef:
+      type: string
+      description: |
+        Where a credential lives, resolved out of band at run time: `env:VAR`,
+        `file:///path`, `vault:path#key`. Never a literal — a spec is stored
+        verbatim as JSONB and echoed back by the API, so a secret in a spec is a
+        secret in the database and in every response.
+      pattern: '^(env:|file:|vault:).+'
+      examples:
+        - "env:MOVEXA_KEK"
+        - "file:///etc/movexa/kek"
+        - "vault:secret/data/movexa#token"
+
+    EncryptionSpec:
+      type: object
+      description: |
+        Client-side envelope encryption: a per-run data key encrypts the
+        payload, the operator's KEK encrypts that data key, and the wrapped
+        envelope is persisted with the run so resume and repair reuse the same
+        key. The bytes leave the source encrypted and the destination never
+        holds a key that could read them.
+      properties:
+        enabled: { type: boolean, default: false }
+        cipher:
+          type: string
+          description: Empty selects the implementation's default cipher. The authoritative cipher for an existing run is the one inside its envelope, not this field.
+        kek:
+          type: string
+          description: |
+            A secret reference, not a key. This is the only copy of the master
+            key: losing it makes everything an encrypted run wrote permanently
+            unreadable, with no recovery path — re-running the job from an
+            unencrypted source is the only remedy.
+      additionalProperties: false
+
+    JobSpec:
+      type: object
+      description: |
+        The whole job definition, stored verbatim and returned by
+        `GET /api/v1/jobs/{id}` as `spec`. Written in YAML, JSON or HCL; all
+        three decode into this one shape, so a job created over HTTP is
+        byte-identical to one created from a file.
+      required: [version, name, source, dest, mode]
+      properties:
+        version: { type: string }
+        name:
+          type: string
+          description: Not unique — several jobs may share a name.
+        source: { $ref: "#/components/schemas/EndpointSpec" }
+        dest: { $ref: "#/components/schemas/EndpointSpec" }
+        mode: { $ref: "#/components/schemas/SyncMode" }
+        transport:
+          type: string
+          description: "`auto` (default) or one name from `GET /api/v1/transports`. A pin the selector cannot honour is an error, not a fallback."
+        verify: { $ref: "#/components/schemas/VerifySpec" }
+        options: { $ref: "#/components/schemas/Options" }
+        filters: { $ref: "#/components/schemas/Filters" }
+        schedule:
+          type: string
+          description: Cron expression, `@continuous`, or empty for one-shot.
+        encryption: { $ref: "#/components/schemas/EncryptionSpec" }
+      additionalProperties: false
+
+    EndpointSpec:
+      type: object
+      required: [uri]
+      properties:
+        uri: { type: string }
+        secret: { $ref: "#/components/schemas/SecretRef" }
+      additionalProperties: false
+
+    SyncMode:
+      type: string
+      enum: [oneshot, mirror, incremental, continuous]
+      description: |
+        `mirror` also deletes destination items absent from the source, so it is
+        the destructive mode. `continuous` is specced but no transport
+        implements it yet; a job asking for it is refused rather than silently
+        downgraded.
+
+    VerifySpec:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [none, size, quick, checksum, deep]
+          description: |
+            Ignored on the resume path, which always forces `checksum` — see
+            `POST /api/v1/runs/{id}/resume`.
+        hash:
+          type: string
+          description: Digest algorithm; `blake3` wherever a hash is used and none is named.
+        perms: { type: boolean }
+      additionalProperties: false
+
+    Options:
+      type: object
+      properties:
+        concurrency: { type: integer, minimum: 0 }
+        part_size: { type: string, examples: ["16MiB"] }
+        compression: { type: string, enum: [auto, none, gzip, zstd] }
+        dedup: { type: boolean }
+        retries: { type: integer, minimum: 0 }
+        bw_limit: { type: string, examples: ["100MiB/s"] }
+        encrypt:
+          type: boolean
+          description: |
+            Shorthand for `encryption.enabled`. When both are set the
+            `encryption` block's fields win and this need not be repeated, so
+            the two spellings cannot drift apart.
+        atomic: { type: boolean, description: Roll the whole run back on fatal failure. }
+      additionalProperties: false
+
+    Filters:
+      type: object
+      description: |
+        `min_size` / `max_size` are PLAINTEXT sizes. On an encrypted job they
+        filter on what the source holds, never on the ciphertext the destination
+        will get.
+      properties:
+        include: { type: array, items: { type: string } }
+        exclude: { type: array, items: { type: string } }
+        min_size: { type: string, examples: ["1MiB"] }
+        max_size: { type: string, examples: ["10GiB"] }
+      additionalProperties: false
+
+    Job:
+      type: object
+      required: [id, name, spec, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        spec: { $ref: "#/components/schemas/JobSpec" }
+        schedule: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        created_by: { type: [string, "null"] }
+
+    CreateJobResponse:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+
+    CreateRunRequest:
+      type: object
+      properties:
+        detach:
+          type: boolean
+          description: Accepted and ignored — a run launched over HTTP is always asynchronous.
+        parallelism: { type: integer, minimum: 0 }
+
+    CreateRunResponse:
+      type: object
+      required: [run_id]
+      properties:
+        run_id: { type: string, format: uuid }
+
+    AsyncRunResponse:
+      type: object
+      required: [run_id, status]
+      properties:
+        run_id: { type: string, format: uuid }
+        status:
+          type: string
+          description: |
+            What was DISPATCHED (`resuming`, `repairing`, `cancelled`), not the
+            eventual outcome. Poll the run or subscribe to its progress stream.
+
+    RepairRequest:
+      type: object
+      description: Omitted fields fall back to `L1` and `blake3`, the same defaults `movexa verify --repair` uses.
+      properties:
+        level: { type: string, enum: [L0, L1, L2, L3] }
+        algo: { type: string }
+
+    PlanCounts:
+      type: object
+      required: [create, update, delete, skip]
+      properties:
+        create: { type: integer, format: int64 }
+        update: { type: integer, format: int64 }
+        delete: { type: integer, format: int64 }
+        skip: { type: integer, format: int64 }
+
+    PlanResponse:
+      type: object
+      required: [run_id, transport, reason, counts, total_bytes, items, wire_bytes]
+      properties:
+        run_id: { type: string, format: uuid }
+        transport: { type: string }
+        reason: { type: string, description: Why the selector chose it — what `movexa plan --explain` prints. }
+        counts: { $ref: "#/components/schemas/PlanCounts" }
+        total_bytes:
+          type: integer
+          format: int64
+          description: PLAINTEXT — the sum of the caller's own file sizes.
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/PlanItemView" }
+        encrypted:
+          type: boolean
+          description: |
+            The destination will hold ciphertext, unreadable without the job's
+            KEK. Stated here rather than left implicit because this is the
+            response a client renders before authorizing a transfer, and
+            `total_bytes` alone would hide it.
+        cipher: { type: string }
+        wire_bytes:
+          type: integer
+          format: int64
+          description: |
+            What the destination grows by, in ciphertext units. Equals
+            `total_bytes` unless `encrypted`, in which case it is about 0.003%
+            larger from framing overhead. Compute progress against this, or an
+            encrypted run appears to finish at more than 100%.
+
+    PlanItemView:
+      type: object
+      required: [key, op, reason, bytes, src]
+      properties:
+        key: { type: string }
+        op: { $ref: "#/components/schemas/Op" }
+        reason:
+          type: string
+          enum: [new, size-diff, mtime-newer, checksum-diff, identical, dest-only]
+        bytes: { type: integer, format: int64, description: PLAINTEXT size. }
+        src: { $ref: "#/components/schemas/Object" }
+        dst: { $ref: "#/components/schemas/Object", description: Absent when `op` is `create`. }
+
+    RunStatus:
+      type: string
+      enum: [planning, planned, running, verifying, done, failed, cancelled, rolledback]
+      description: |
+        A run moves forward through these, except that a worker holding a live
+        `running` run that dies is simply reclaimed by another worker once the
+        lease expires — the reclaim is not a status change, it re-enters
+        `running` after reconciling against the destination.
+
+    ItemMode:
+      type: string
+      enum: [whole, chunked, multipart, serverside]
+      description: "`serverside` means bytes never traversed Movexa — and therefore never happens on an encrypted job."
+
+    ItemStatus:
+      type: string
+      enum: [pending, active, verifying, done, failed, skipped]
+
+    Run:
+      type: object
+      required: [id, job_id, status, total_bytes, bytes_done, items_total, items_done]
+      properties:
+        id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/RunStatus" }
+        transport: { type: [string, "null"] }
+        decision:
+          description: The transport selector's decision, as raw JSON.
+          type: object
+          additionalProperties: true
+        total_bytes:
+          type: integer
+          format: int64
+          description: |
+            CIPHERTEXT units — this run's own progress denominator, which is why
+            it equals the plan's `wire_bytes` rather than its `total_bytes` when
+            the job encrypts.
+        bytes_done: { type: integer, format: int64, description: Ciphertext units. }
+        items_total: { type: integer }
+        items_done: { type: integer }
+        error: { type: [string, "null"] }
+        worker_id: { type: [string, "null"] }
+        lease_expires: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        encrypted:
+          type: boolean
+          description: |
+            This run has a persisted key envelope, so its byte counts are
+            ciphertext units and the destination needs the job's KEK to be read.
+            Deliberately a bare boolean: the envelope is key material and no
+            route ever serializes it.
+
+    PlanItemRow:
+      type: object
+      required: [id, run_id, src_key, dst_key, op, reason, size]
+      properties:
+        id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        src_key: { type: string }
+        dst_key: { type: string }
+        op: { $ref: "#/components/schemas/Op" }
+        reason: { type: string }
+        size: { type: integer, format: int64 }
+        src_object: { $ref: "#/components/schemas/Object" }
+        dst_object: { $ref: "#/components/schemas/Object" }
+
+    TransferItem:
+      type: object
+      required: [id, run_id, src_key, dst_key, size, mode, status, bytes_done, algo, attempts, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Server-generated. Not derived from the source key — a run's identity is (run, key).
+        run_id: { type: string, format: uuid }
+        src_key: { type: string }
+        dst_key: { type: string }
+        size: { type: integer, format: int64, description: CIPHERTEXT size on an encrypted run. }
+        mode: { $ref: "#/components/schemas/ItemMode" }
+        status: { $ref: "#/components/schemas/ItemStatus" }
+        bytes_done: { type: integer, format: int64 }
+        chunk_size: { type: integer, format: int64, description: Ciphertext bytes per chunk; always a whole number of frames on an encrypted run. }
+        algo: { type: string }
+        expected_digest: { type: string, description: Hex. }
+        actual_digest: { type: string, description: Hex. A Merkle root over ciphertext leaves when the run is encrypted. }
+        dst_temp:
+          type: [string, "null"]
+          description: The resume handle — a `.movexa-partial-*` path for local/sftp, or a provider UploadId for multipart.
+        attempts: { type: integer }
+        updated_at: { type: string, format: date-time }
+
+    Verification:
+      type: object
+      required: [id, item_id, level, ok, method, checked_at]
+      properties:
+        id: { type: string, format: uuid }
+        item_id: { type: string, format: uuid }
+        level: { type: string, enum: [L0, L1, L2, L3] }
+        ok: { type: boolean }
+        method: { type: string, examples: ["blake3", "sha256", "size", "metadata"] }
+        bad_chunks: { type: array, items: { type: integer } }
+        expected: { type: [string, "null"] }
+        actual: { type: [string, "null"] }
+        detail: { type: [string, "null"] }
+        checked_at: { type: string, format: date-time }
+
+    Op:
+      type: string
+      enum: [create, update, skip, delete]
+
+    Object:
+      type: object
+      description: |
+        A descriptor, never a handle. No connector passes a live file or
+        provider SDK object across an API boundary, which is what keeps the
+        interface serializable for the out-of-process plugin model.
+      required: [key, kind, size, mod_time]
+      properties:
+        key: { type: string }
+        kind: { type: string }
+        size: { type: integer, format: int64 }
+        mod_time: { type: string, format: date-time }
+        mode: { type: integer, description: POSIX permission bits; zero on systems with no permission model. }
+        uid: { type: integer, description: "-1 when not applicable." }
+        gid: { type: integer }
+        etag: { type: string }
+        meta:
+          type: object
+          additionalProperties: { type: string }
+          description: Connector-defined keys. Document which connector you expect a given key from.
+
+    ConnectorCapabilities:
+      type: object
+      required: [random_read, random_write, server_copy, multipart, preserve_perms, snapshot, location]
+      properties:
+        random_read: { type: boolean }
+        random_write: { type: boolean }
+        server_copy: { type: boolean, description: Bytes can bypass Movexa entirely — but never for an encrypted job, since a copy cannot transform the payload. }
+        multipart: { type: boolean }
+        native_hash: { type: string }
+        preserve_perms: { type: boolean }
+        snapshot: { type: boolean }
+        location: { type: string, enum: [local, lan, wan, cloud, unknown] }
+        max_parallel: { type: integer }
+
+    Connector:
+      type: object
+      required: [scheme, capabilities]
+      properties:
+        scheme: { type: string }
+        capabilities: { $ref: "#/components/schemas/ConnectorCapabilities" }
+
+    Transport:
+      type: object
+      required: [name]
+      description: A struct rather than a bare string so transport metadata is additive rather than breaking.
+      properties:
+        name: { type: string }
+
+    ConnectorConfig:
+      type: object
+      required: [name, scheme, config, has_oauth_token]
+      properties:
+        name: { type: string }
+        scheme: { type: string }
+        config: { type: object, additionalProperties: true }
+        secret_ref: { type: string }
+        has_oauth_token:
+          type: boolean
+          description: |
+            Presence only. A stored OAuth access/refresh token is live
+            credential state and is never echoed back by any route.
+
+    CreateConnectorConfigRequest:
+      type: object
+      required: [name, scheme]
+      properties:
+        name: { type: string }
+        scheme: { type: string }
+        config: { type: object, additionalProperties: true, description: "Defaults to an empty object." }
+        secret_ref: { $ref: "#/components/schemas/SecretRef" }
+
+    EndpointObject:
+      type: object
+      required: [key, kind, size, mod_time]
+      properties:
+        key: { type: string }
+        kind: { type: string, description: Rendered as text rather than a bare int, because this endpoint exists for a UI's file picker. }
+        size: { type: integer, format: int64 }
+        mod_time: { type: string, format: date-time }
+        mode: { type: integer }
+        uid: { type: integer }
+        gid: { type: integer }
+        etag: { type: string }
+        meta: { type: object, additionalProperties: { type: string } }
+
+    EndpointsLsResponse:
+      type: object
+      required: [uri, objects, count, truncated, limit]
+      properties:
+        uri: { type: string }
+        objects: { type: array, items: { $ref: "#/components/schemas/EndpointObject" } }
+        count: { type: integer }
+        truncated:
+          type: boolean
+          description: The entry cap was reached, so `count` is a floor.
+        limit: { type: integer, const: 5000 }
+
+    PagedPlanItem:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/PlanItemRow" } }
+        total: { type: integer }
+        limit: { type: integer, default: 200 }
+        offset: { type: integer }
+
+    PagedTransferItem:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/TransferItem" } }
+        total: { type: integer }
+        limit: { type: integer, default: 200 }
+        offset: { type: integer }
+
+    AuditLog:
+      type: object
+      required: [id, actor, action, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        actor: { type: string, description: A failed LDAP login is `ldap:<username>`, never a bare username, so an unauthenticated attempt cannot be mistaken for a resolved identity. }
+        action: { type: string, examples: ["job.create", "run.resume", "auth.login_failed"] }
+        target: { type: string }
+        meta: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }

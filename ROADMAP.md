@@ -12,7 +12,7 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 - [x] Transports: stream, multipart, server-side copy, croc (WAN seam)
 - [x] rsync (LAN accelerator) — landed in Phase 2 (see below); `sftp://` was, and remains, fully functional via `stream` without it
 - [x] CLI (cobra): plan/run/resume/verify/status/ls/cp/cancel/connectors/serve/worker/gc
-- [x] REST API (chi) + SSE live progress
+- [x] REST API + SSE live progress — on the standard library's `net/http.ServeMux` (Go 1.22 method+wildcard patterns), not chi: chi was specced as "already in go.mod" and never was. `internal/api`'s package doc records this; the contract is now in `api/openapi.yaml` (see Phase 2)
 - [x] Web UI stub (jobs list, run detail, live progress)
 - [x] `local_stack` integration (Postgres/Redis/MinIO/NATS)
 
@@ -22,7 +22,8 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 - [x] NFS connector — code complete, real (skip-if-unreachable) test suite; live end-to-end verification against a genuinely NFSv3-speaking server is an open gap (no viable v3 test host during this pass) — see docs/DEFERRED.md
 - [x] croc hardened: retry/backoff with exponential delay, relay-subprocess death detection, disk-polled progress reporting (SpeedBps/Retries now populated); still one-process-holds-both-ends only — see `transports/croc`'s package doc comment and docs/DEFERRED.md for the genuinely-cross-network shape that needs a CLI/job-spec change
 - [x] rsync transport (LAN accelerator for `sftp://`, shelled out per AGENTS.md's licensing note) — reachable only via an explicit `transport: rsync` pin, never auto-selected (the selector can't see per-session facts like SFTP key-vs-password auth that determine rsync's viability)
-- [x] HCL job-spec adapter (alongside YAML) into the existing `JobSpec` struct — `internal/spec.LoadHCL`/`DecodeHCL`, with `Load` dispatching by `.hcl` extension; REST API `POST /jobs` still YAML/JSON-only (see docs/DEFERRED.md)
+- [x] HCL job-spec adapter (alongside YAML) into the existing `JobSpec` struct — `internal/spec.LoadHCL`/`DecodeHCL`, with `Load` dispatching by `.hcl` extension, and `POST`/`PUT /api/v1/jobs/{id}` accepting an HCL body via `Content-Type: application/hcl`. Pinned by `internal/api`'s HCL parity tests: an HCL body and the equivalent YAML body produce a byte-identical `JobSpec`, and an HCL body sent as `application/json` is rejected as invalid JSON rather than sniffed.
+- [x] **`api/openapi.yaml`** — OpenAPI 3.1 contract for every route `internal/api` registers, served unauthenticated at `GET /api/v1/openapi.yaml` so a client can codegen against a live deployment. Enforced rather than decorative: `internal/api.TestOpenAPICoversEveryRegisteredRoute` inventories the router's registered patterns by parsing its source (`net/http.ServeMux` has no `Walk`) and fails on drift in either direction, and `TestOpenAPIAuthRequirementsMatchRouter` fails if a route documented as unauthenticated is in fact wrapped in `Auth`.
 - [x] Dashboard UI overhaul: persistent sidebar shell, global + per-form advanced-mode toggle, drag-and-drop (source-folder drop, filter-list reorder, visual job composer, endpoint-browser drag-to-prefill), `/runs` index page, run pipeline stepper
 
 ## Phase 3 — Cloud
@@ -78,4 +79,4 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 Three rows this file previously asserted as done were not, and were removed rather than left ambiguous. Recording them here so the corrections are not undone again:
 
 - **Temporal swap-in** (`internal/queue/temporal.go`) was deleted. It was not an adapter over Temporal: it hand-rolled `net/http` POSTs to `/api/v1/namespaces/…/task-queues/…/poll` and `…/runs/…/heartbeat`, paths the Temporal Frontend does not serve (its data plane is gRPC `PollWorkflowTaskQueue`; heartbeats are reported by an SDK activity worker, not polled by a task consumer). It also decoded Temporal's response straight into `db.Run`, a Movexa row type, and silently fell back to the Postgres queue on every error — so it could not fail loudly even when pointed at a real server. Its companion `MOVEXA_TEMPORAL_*` config keys and the `docker-compose.override.yml` entry went with it; a real backend brings them back. The `Queue` interface it claimed to implement is unchanged, which is the property that made the claim plausible.
-- **`api/openapi.yaml`** is in the planned layout in docs/plan.md but was never written, and nothing serves it. Still absent; see docs/DEFERRED.md.
+- **`api/openapi.yaml`** was written, after this row was first filed. It is now served at `GET /api/v1/openapi.yaml` and enforced by a drift test, so this correction can no longer be undone by omission.
