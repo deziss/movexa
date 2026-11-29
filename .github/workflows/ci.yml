@@ -54,6 +54,37 @@ jobs:
             echo "::error::binary exceeds 150MiB budget (${size} bytes) — check go mod why"; exit 1
           fi
 
+  # Movexa ships binaries to operators on Windows and macOS, and it touches the
+  # filesystem, path parsing and process semantics hard enough that "it
+  # compiles" is not the interesting claim. Everything the Linux jobs assert
+  # about a filesystem is asserted about NTFS and APFS here.
+  #
+  # The test list is the subset with no Postgres, MinIO, SSH or rclone
+  # dependency, because GitHub's macOS runners have no Docker (see
+  # https://docs.github.com/actions/using-github-hosted-runners) and a service
+  # container would therefore be Linux-only. Those packages are exactly where
+  # the platform-specific code lives — internal/fsx (rename/delete semantics),
+  # connectors/local (re-flink/permissions), internal/crypto, internal/secret,
+  # internal/spec, pkg/transport, transports/stream — and every one of them was
+  # a real Windows bug source during Phase 1, so this list is load-bearing
+  # rather than decorative. Integration packages stay Linux-only by
+  # construction; they run in unit-tests with real backends.
+  cross-platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.26" }
+      - run: go build ./...
+      - run: go vet ./...
+      - name: portable tests (no Docker-backed packages)
+        run: |
+          go test -count=1 ./connectors/local/ ./internal/bus/ ./internal/cli/ ./internal/crypto/ ./internal/dedup/ ./internal/fsx/ ./internal/observ/ ./internal/secret/ ./internal/selector/ ./internal/spec/ ./internal/webhook/ ./pkg/movexatypes/ ./pkg/connector/ ./pkg/transport/ ./transports/stream/
+
   unit-tests:
     runs-on: ubuntu-latest
     services:

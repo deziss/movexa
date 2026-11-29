@@ -304,11 +304,19 @@ func (s *Session) CanCopyFrom(src connector.Session) bool {
 	return ok
 }
 
-// CopyFrom attempts a same-filesystem reflink (FICLONE — instant, copy-on-
-// write, supported on btrfs/xfs/zfs) and falls back to a plain byte copy
-// when that's unavailable (different filesystem, or a filesystem that
-// doesn't support it) — either way this stays a same-machine copy that never
-// goes through the engine's chunking pipeline.
+// CopyFrom attempts a copy-on-write clone of the whole object and falls back to
+// a plain byte copy when that's unavailable — either way this stays a
+// same-machine copy that never goes through the engine's chunking pipeline.
+//
+// The clone is platform-specific and deliberately all-or-nothing:
+//
+//   - Linux: FICLONE (btrfs/xfs/reiserfs/NFS server-side), whole-file reflink.
+//   - macOS: clonefile(2) (APFS), which is path-based rather than fd-based.
+//   - anywhere else, or on any clone failure: byte copy.
+//
+// A failed clone is never an error — cross-device and non-CoW filesystems are
+// the normal case, not the exception — so callers cannot tell the two paths
+// apart, which is the point: the result is the same bytes either way.
 func (s *Session) CopyFrom(_ context.Context, src connector.Session, srcKey, dstKey string, _ connector.Object) (connector.Object, error) {
 	srcSess, ok := src.(*Session)
 	if !ok {
@@ -320,40 +328,11 @@ func (s *Session) CopyFrom(_ context.Context, src connector.Session, srcKey, dst
 		return connector.Object{}, err
 	}
 
-	in, err := fsx.Open(srcPath)
-	if err != nil {
-		return connector.Object{}, err
-	}
-	defer in.Close()
-
 	tmp := dstPath + partialSuffix
-	out, err := fsx.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return connector.Object{}, err
-	}
-
-	if cloneErr := tryClone(out.Fd(), in.Fd()); cloneErr != nil {
-		// Reflink unavailable (cross-device, or filesystem doesn't support
-		// FICLONE) — fall back to a plain copy. Not an error condition.
-		if _, err := out.Seek(0, io.SeekStart); err != nil {
-			out.Close()
-			os.Remove(tmp)
+	if !tryClone(tmp, srcPath) {
+		if err := copyInto(tmp, srcPath); err != nil {
 			return connector.Object{}, err
 		}
-		if _, err := io.Copy(out, in); err != nil {
-			out.Close()
-			os.Remove(tmp)
-			return connector.Object{}, fmt.Errorf("local: fallback copy %s -> %s: %w", srcKey, dstKey, err)
-		}
-	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		os.Remove(tmp)
-		return connector.Object{}, err
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(tmp)
-		return connector.Object{}, err
 	}
 	if err := fsx.Rename(tmp, dstPath); err != nil {
 		return connector.Object{}, err
@@ -364,6 +343,38 @@ func (s *Session) CopyFrom(_ context.Context, src connector.Session, srcKey, dst
 		return connector.Object{}, err
 	}
 	return objectFromInfo(dstKey, info), nil
+}
+
+// copyInto is the byte-copy fallback: write to a fresh staging file at dstPath,
+// fsync, close. Split out so the platform clone helpers can share the same
+// durability guarantees rather than each re-deriving them.
+func copyInto(dstPath, srcPath string) (err error) {
+	in, err := fsx.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cerr := in.Close()
+		if err == nil {
+			err = cerr
+		}
+	}()
+
+	out, err := fsx.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(dstPath)
+		return fmt.Errorf("local: copy %s -> %s: %w", srcPath, dstPath, err)
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		os.Remove(dstPath)
+		return err
+	}
+	return out.Close()
 }
 
 // StatPartial and NewPartialReader implement connector.PartialReader — they

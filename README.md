@@ -123,7 +123,7 @@ Full flag reference: `movexa <command> --help`.
 
 | Scheme | Status | Transports used |
 |---|---|---|
-| `file://` | ✅ | stream, same-fs reflink copy |
+| `file://` | ✅ | stream, same-machine copy-on-write clone (Linux `FICLONE`, macOS `clonefile`; byte copy elsewhere or on any failure) |
 | `sftp://` | ✅ | stream; `rsync` shells out to the real `rsync` binary as a LAN accelerator, reachable only via an explicit `transport: rsync` pin (never auto-selected — see `internal/selector`) |
 | `s3://` | ✅ | multipart, server-side copy |
 | `smb://` | ✅ | stream |
@@ -152,7 +152,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module map and own
 
 ## Contributing / development
 
-See [AGENTS.md](AGENTS.md) for house rules (build/lint/test commands, migration conventions, commit conventions). CI runs `go build`, `go vet`, `golangci-lint`, `go test -race`, and an end-to-end suite including a kill-9-mid-transfer resume test.
+See [AGENTS.md](AGENTS.md) for house rules (build/lint/test commands, migration conventions, commit conventions). CI runs `go build`, `go vet`, `golangci-lint`, `go test -race` against real Postgres/MinIO, and an end-to-end suite including a kill-9-mid-transfer resume test — plus a Windows and macOS job (`build`, `vet`, and every package with no container-backed test dependency, since GitHub's macOS runners have no Docker) because Movexa ships binaries to operators on those platforms and touches filesystem semantics hard enough that "it compiles" is not the interesting claim.
 
 ## License
 
