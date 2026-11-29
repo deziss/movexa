@@ -417,7 +417,12 @@ func TestAbortUploadDiscardsUpload(t *testing.T) {
 	if _, err := sess.Stat(ctx, "aborted.bin"); !errors.Is(err, connector.ErrNotFound) {
 		t.Fatalf("Stat after abort = %v, want ErrNotFound (object must never have been completed)", err)
 	}
-	if _, err := mr.ListParts(ctx, "aborted.bin", uploadID); err == nil {
-		t.Fatal("ListParts after AbortUpload succeeded, want an error (upload id no longer valid)")
+	// The engine's resume path distinguishes "upload is gone" from "storage is
+	// unhappy" purely via connector.ErrNotFound (reconcileMultipartItem turns
+	// that into a clean restart and fails loudly on anything else). So this
+	// must be ErrNotFound specifically, not merely an error — the exact
+	// contract connectors/s3 used to violate.
+	if _, err := mr.ListParts(ctx, "aborted.bin", uploadID); !errors.Is(err, connector.ErrNotFound) {
+		t.Fatalf("ListParts after AbortUpload = %v, want connector.ErrNotFound", err)
 	}
 }

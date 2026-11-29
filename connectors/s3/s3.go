@@ -490,6 +490,25 @@ func isNotFoundErr(err error) bool {
 	return false
 }
 
+// isNoSuchUploadErr is ListParts'/CompleteMultipartUpload's missing-upload
+// analogue of isNotFoundErr. ListParts is a bodyless-but-modeled query, so a
+// gone upload comes back as the modeled *types.NoSuchUpload; the bare-404
+// ResponseError arm is here too because some S3-compatible providers (and the
+// smithy HTTP layer on certain error shapes) surface the same condition as an
+// unmodeled 404 rather than the modeled type — matching how isNotFoundErr
+// already refuses to rely on modeled errors alone.
+func isNoSuchUploadErr(err error) bool {
+	var nu *types.NoSuchUpload
+	if errors.As(err, &nu) {
+		return true
+	}
+	var re *smithyhttp.ResponseError
+	if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusNotFound {
+		return true
+	}
+	return false
+}
+
 // --- optional interfaces -------------------------------------------------
 
 // Delete removes an object. Unlike connectors/local's Delete, S3's
@@ -737,6 +756,19 @@ func (s *Session) ListParts(ctx context.Context, key, uploadID string) ([]connec
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
+			// A multipart upload that no longer exists — completed, aborted,
+			// or aged out by a bucket lifecycle rule — is S3's NoSuchUpload
+			// (404), which ListParts surfaces rather than an empty page.
+			// Wrap it as connector.ErrNotFound so the engine's
+			// reconcileMultipartItem reads "nothing to resume, restart fully"
+			// instead of failing the item on a genuinely benign condition.
+			// Without this, resuming a run whose upload the destination had
+			// already completed or reaped was a hard error (see the note in
+			// internal/engine/resume.go's reconcileMultipartItem, which
+			// special-cased ErrNotFound on exactly this contract).
+			if isNoSuchUploadErr(err) {
+				return nil, fmt.Errorf("%w: upload %s for %s", connector.ErrNotFound, uploadID, key)
+			}
 			return nil, fmt.Errorf("s3: list parts for %s (upload %s): %w", key, uploadID, err)
 		}
 		for _, p := range page.Parts {

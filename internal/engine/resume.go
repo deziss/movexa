@@ -262,14 +262,15 @@ func (e *Engine) reconcileMultipartItem(ctx context.Context, dst connector.Sessi
 	}
 	parts, err := mr.ListParts(ctx, item.DstKey, uploadID)
 	if err != nil {
-		// Connector-agnostic: engine can't check for a provider-specific
-		// "no such upload" code without importing connector internals (see
-		// docs/ARCHITECTURE.md's ownership rules), so only ErrNotFound gets
-		// the friendly "restart fully" treatment here — anything else fails
-		// this item loudly rather than guessing, per AGENTS.md's "a silently-
-		// corrupt resume is worse than a slow one." See docs/DEFERRED.md for
-		// the known gap this leaves (connectors/s3's ListParts doesn't yet
-		// wrap a missing upload as ErrNotFound).
+		// Connector-agnostic: engine cannot check for a provider-specific "no
+		// such upload" code without importing connector internals (see
+		// docs/ARCHITECTURE.md's ownership rules), so ErrNotFound is the whole
+		// contract — a connector that reports a vanished upload any other way
+		// gets its run failed loudly instead of restarted, which is the right
+		// direction to fail (AGENTS.md: a silently-corrupt resume is worse than
+		// a slow one). connectors/s3 wraps its NoSuchUpload/404 into
+		// ErrNotFound for exactly this reason, pinned by
+		// TestAbortUploadDiscardsUpload.
 		if errors.Is(err, connector.ErrNotFound) {
 			return nil, nil
 		}
