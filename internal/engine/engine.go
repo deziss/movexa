@@ -9,6 +9,7 @@
 package engine
 
 import (
+	"github.com/deziss/movexa/internal/observ"
 	"github.com/deziss/movexa/internal/store"
 )
 
@@ -38,6 +39,19 @@ type Engine struct {
 	// Scope is exported so a caller can see what it built; prefer
 	// New(...).WithScope(...) over mutating it in place.
 	Scope store.Scope
+
+	// Metrics, when non-nil, receives the counters the pipeline can report
+	// from inside itself: item outcomes, chunk commits, resumes, and transport
+	// retries. Exported for the same reason Scope is — a caller that already
+	// holds a *Metrics (internal/api hands the same one to its embedded
+	// worker, so /metrics reflects that process's real activity) sets it once
+	// at construction.
+	//
+	// Nil is the common case and is not a bug: the CLI and every test that is
+	// not about metrics leave it nil, and every observ.Record* method accepts
+	// a nil receiver, so the pipeline never guards a counter bump. That is
+	// deliberate — see internal/observ's package doc comment.
+	Metrics *observ.Metrics
 }
 
 // New constructs a CROSS-TENANT Engine over an already-open Store — the shape

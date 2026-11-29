@@ -220,7 +220,13 @@ func TestWorkerRecordsBytesTransferredMetric(t *testing.T) {
 	if !strings.Contains(body, fmt.Sprintf("movexa_bytes_transferred_total %d", len(content))) {
 		t.Fatalf("expected movexa_bytes_transferred_total %d in metrics output, got:\n%s", len(content), body)
 	}
-	if !strings.Contains(body, "movexa_items_total{result=\"done\"} 1") && !strings.Contains(body, "movexa_active_runs 0") {
+	if !strings.Contains(body, "movexa_items_total{result=\"done\"} 1") {
+		t.Fatalf("expected movexa_items_total{result=\"done\"} 1 — the Engine reports item outcomes through the registry worker.New handed it, got:\n%s", body)
+	}
+	// Separate check, not a conjunct with the one above: these are two
+	// independent facts, and an `||` between them (which is what `!A && !B`
+	// negates back into) would let either one regress silently.
+	if !strings.Contains(body, "movexa_active_runs 0") {
 		// activeRuns is expected to be back at 0 once process() returns
 		// (RecordRunFinished is deferred) — a non-zero value here would mean
 		// RecordRunStarted/RecordRunFinished aren't properly paired.

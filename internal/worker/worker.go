@@ -98,16 +98,26 @@ type Worker struct {
 // touches rows reachable from a run the queue just handed it — never from an
 // identifier any caller supplied. Handing this a tenant-scoped Engine would
 // produce a worker that claims runs it then cannot read.
+//
+// New also points e.Metrics at cfg.Metrics, so the pipeline-level counters the
+// Engine reports (items, chunks, resumes, retries) land on the same registry
+// as the worker's own (bytes, active runs). Doing it here rather than at every
+// construction site means there is no way to build a worker whose Engine
+// reports into a different — or nonexistent — registry.
 func New(e *engine.Engine, q queue.Queue, b bus.Bus, cfg Config) *Worker {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
 		hostname = "unknown-host"
 	}
+	cfg = cfg.withDefaults()
+	if e != nil {
+		e.Metrics = cfg.Metrics
+	}
 	return &Worker{
 		engine:   e,
 		queue:    q,
 		bus:      b,
-		cfg:      cfg.withDefaults(),
+		cfg:      cfg,
 		workerID: fmt.Sprintf("worker-%s-%d", hostname, os.Getpid()),
 	}
 }

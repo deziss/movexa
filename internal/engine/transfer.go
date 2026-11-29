@@ -83,11 +83,13 @@ func (e *Engine) Transfer(ctx context.Context, runID uuid.UUID, src, dst connect
 
 		if err := e.transferOneItem(ctx, tr, src, dst, item, nil, opts); err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: err})
+			e.Metrics.RecordItemResult(false)
 			if failErr := e.Store.FailTransferItem(ctx, e.Scope, item.ID); failErr != nil {
 				return fmt.Errorf("engine: mark item %s failed (after transfer error %v): %w", item.SrcKey, err, failErr)
 			}
 			continue
 		}
+		e.Metrics.RecordItemResult(true)
 
 		bytesDone += item.Size
 		itemsDone++
@@ -134,12 +136,21 @@ func (e *Engine) transferOneItem(ctx context.Context, tr transport.Transport, sr
 		}
 	}
 
-	sink := newBatchingSink(e.Store, e.Scope, item.ID)
+	sink := newBatchingSink(e.Store, e.Scope, item.ID, e.Metrics)
 	prog := make(chan transport.Progress, 16)
 	done := make(chan struct{})
+	// Retries reported so far for THIS item, tracked locally because
+	// transport.Progress.Retries is a running total for one item's transfer,
+	// not a per-call delta — the same reason internal/worker diffs
+	// Progress.BytesDone. Counted per item rather than globally so two items
+	// in the same run cannot suppress each other's retries; and this goroutine
+	// is the only writer, so no lock is needed.
 	go func() {
 		defer close(done)
+		var countedRetries int
 		for p := range prog {
+			e.Metrics.RecordRetries(p.Retries, countedRetries)
+			countedRetries = max(countedRetries, p.Retries)
 			if opts.OnProgress != nil {
 				opts.OnProgress(p)
 			}

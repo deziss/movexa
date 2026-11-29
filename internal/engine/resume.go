@@ -64,6 +64,19 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 	if err != nil {
 		return fmt.Errorf("engine: list items for resume: %w", err)
 	}
+	// Counted here rather than in Resume, and counted off `items` rather than
+	// off the call: an item left active/verifying IS what a crash looks like
+	// from the destination's point of view, and this is the one place both
+	// entry points (Engine.Resume from the CLI, and internal/worker's claim
+	// loop calling RunClaimed directly) pass through exactly once. Counting in
+	// Resume instead would leave the common case — a worker reclaiming an
+	// orphaned lease with nobody typing `movexa resume` — invisible, and
+	// resumes_total is the metric an operator uses to notice that workers are
+	// dying. A fresh run that merely happens to go through RunClaimed is not a
+	// resume and is not counted.
+	if len(items) > 0 {
+		e.Metrics.RecordResume()
+	}
 
 	bytesDone := run.BytesDone
 	itemsDone := run.ItemsDone
@@ -86,6 +99,7 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 		resumeToken, err := e.reconcileChunkedItem(ctx, dst, item)
 		if err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: fmt.Errorf("reconcile: %w", err)})
+			e.Metrics.RecordItemResult(false)
 			if failErr := e.Store.FailTransferItem(ctx, e.Scope, item.ID); failErr != nil {
 				return fmt.Errorf("engine: mark item %s failed (after reconcile error %v): %w", item.SrcKey, err, failErr)
 			}
@@ -94,11 +108,18 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 
 		if err := e.transferOneItem(ctx, tr, src, dst, item, resumeToken, opts); err != nil {
 			failures = append(failures, ItemFailure{SrcKey: item.SrcKey, Err: err})
+			e.Metrics.RecordItemResult(false)
 			if failErr := e.Store.FailTransferItem(ctx, e.Scope, item.ID); failErr != nil {
 				return fmt.Errorf("engine: mark item %s failed during resume (after transfer error %v): %w", item.SrcKey, err, failErr)
 			}
 			continue
 		}
+		// Counted here, and NOT counted again by the Transfer call below: this
+		// loop's items are already claimed (active/verifying) and never re-enter
+		// Transfer's claim loop, while items reset to pending above are counted
+		// there instead. Whole-item resets are deliberately not counted at the
+		// reset — an item returned to pending has no outcome yet.
+		e.Metrics.RecordItemResult(true)
 
 		bytesDone += item.Size
 		itemsDone++

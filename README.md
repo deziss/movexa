@@ -112,7 +112,7 @@ What that means operationally:
 | `movexa connectors config add/list/get/rm` | Manage named, reusable connector configs (the `connector_config` table) — required for `drive://`/`dropbox://`/`onedrive://`, optional elsewhere. |
 | `movexa auth <provider> <config-name>` | Authorize an OAuth-based cloud connector by shelling out to the real `rclone authorize`; saves the resulting token into that connector config. |
 | `movexa serve` | REST API + embedded worker. |
-| `movexa worker` | Standalone pull-only worker (horizontal scale-out). |
+| `movexa worker` | Standalone pull-only worker (horizontal scale-out). `--metrics-addr :9102` exposes Prometheus counters on its own port — a worker has no API server to attach `GET /metrics` to. |
 | `movexa audit` | Query audit log entries for mutating operations (`--target`, `--limit`, `--json`). |
 | `movexa advise <job.yaml>` | AI Migration Advisor: analyze job spec & recommend optimal transport, chunking, and concurrency (`--json`). |
 | `movexa gc` | Sweep abandoned partials / multipart uploads. |

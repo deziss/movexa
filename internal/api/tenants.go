@@ -266,7 +266,15 @@ func (s *Server) lookupTenant(ctx context.Context, raw string) (uuid.UUID, error
 // compiler says so. Constructing an Engine is a struct literal — there is
 // nothing to pool.
 func (s *Server) engineFor(sc store.Scope) *engine.Engine {
-	return engine.NewScoped(s.store, sc)
+	eng := engine.NewScoped(s.store, sc)
+	// Same registry GET /metrics serves. Assigning it here rather than at each
+	// call site keeps the API-triggered path (run/resume/repair via HTTP)
+	// counted in the same totals as the embedded worker's; without it those
+	// transfers would move bytes and active_runs but no item/chunk counters.
+	// Safe when metrics is nil — every observ Record* method is nil-receiver
+	// safe, which is exactly why Engine.Metrics is allowed to be nil.
+	eng.Metrics = s.metrics
+	return eng
 }
 
 // auditTenantScope picks the tenant an audit row is filed under when the

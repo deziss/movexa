@@ -29,14 +29,48 @@
 // revisit this decision then — for now, hand-writing is simpler than
 // wiring up a Collector-based dependency, not just dependency-safer.
 //
-// Engine wiring: this package is intentionally standalone. Nothing in
-// internal/engine calls into it yet — wiring RecordBytesTransferred /
-// RecordChunkResult / RecordItemResult / RecordResume /
-// RecordRunStarted+RecordRunFinished into transfer.go, checkpoint.go, and
-// resume.go's real call sites is a natural, low-risk follow-up (each call
-// is a side-effect-free counter bump, not a behavior change) left
-// undone here to keep this change's footprint to observ's own package —
-// see the task report for exactly where each would go.
+// Engine wiring: every method is safe to call on a nil *Metrics, because the
+// counters are strictly optional. internal/engine holds a *Metrics that is nil
+// for every caller that does not want them (the CLI, every test that is not
+// about metrics), and a nil check at this boundary is what lets the pipeline
+// stay free of `if e.Metrics != nil` at each of a dozen call sites — a guard
+// one person forgets is a nil dereference in the transfer hot path, whereas a
+// guard in eleven one-line setters is either right everywhere or visibly wrong
+// in one file.
+//
+// What each counter is fed from:
+//
+//   - bytes_transferred_total — internal/worker's OnProgress delta tracking
+//     (transport.Progress.BytesDone is a cumulative per-item snapshot, so the
+//     worker diffs successive snapshots for the same key rather than adding
+//     each one).
+//   - items_total — internal/engine's Transfer/RunClaimed, once per item at
+//     the point the item's terminal status is durably written, so the counter
+//     and transfer_items.status cannot disagree for long.
+//   - chunks_total — the batching checkpoint sink, per durably-committed chunk
+//     batch. Not per CommitChunk call: a batch that fails to write failed all
+//     of its chunks, and counting the attempts would overstate progress.
+//   - resumes_total — Engine.RunClaimed, and only when the run actually has
+//     items left interrupted from a previous attempt. Both entry points
+//     (Engine.Resume from the CLI, internal/worker's claim loop) go through
+//     RunClaimed, so counting here catches the case nobody is watching for:
+//     workers silently dying. A genuinely fresh run through RunClaimed is not
+//     a resume and is not counted, which is what keeps this metric usable as a
+//     crash signal rather than a throughput one.
+//   - retries_total — internal/engine, from the Retries field transports report
+//     on transport.Progress, counted as a per-item-transfer high-water so one
+//     retry is counted once even though it is also reflected in every later
+//     snapshot.
+//   - active_runs — internal/worker, paired start/finish around processing one
+//     claimed run.
+//
+// Who holds the registry: one *Metrics per process. internal/api builds it at
+// New and serves it at GET /metrics, hands the same one to every Engine it
+// constructs (tenants.go's engineFor) and to the embedded worker
+// (internal/cli/serve.go); a standalone `movexa worker` builds its own and
+// serves it on --metrics-addr, because it has no API server to attach to.
+// internal/worker.New points the Engine's field at its own Config.Metrics, so
+// a worker's pipeline and worker counters cannot land on different registries.
 package observ
 
 import (
@@ -78,7 +112,14 @@ func New() *Metrics {
 // RecordBytesTransferred adds n to the running bytes_transferred_total
 // counter. Call it as bytes actually land on the destination (e.g. once
 // per completed transfer item, or per chunk for a chunked transfer).
+//
+// Every Record* method accepts a nil receiver and does nothing. See the
+// package doc comment for why the nil check lives here rather than at the
+// call sites.
 func (m *Metrics) RecordBytesTransferred(n int64) {
+	if m == nil {
+		return
+	}
 	m.bytesTransferred.Add(n)
 }
 
@@ -87,6 +128,9 @@ func (m *Metrics) RecordBytesTransferred(n int64) {
 // (see internal/engine/verify.go's per-part comparison) resolving to ok or
 // not.
 func (m *Metrics) RecordChunkResult(ok bool) {
+	if m == nil {
+		return
+	}
 	if ok {
 		m.chunksDone.Add(1)
 	} else {
@@ -94,10 +138,29 @@ func (m *Metrics) RecordChunkResult(ok bool) {
 	}
 }
 
+// RecordChunkResults records n chunk outcomes at once, for a checkpoint sink
+// that commits chunks in batches: a batch that fails to write failed every
+// chunk in it, and one that succeeded committed all of them, so one call
+// with the batch size says exactly that. Equivalent to n calls to
+// RecordChunkResult, cheaper and harder to get wrong.
+func (m *Metrics) RecordChunkResults(n int, ok bool) {
+	if m == nil || n <= 0 {
+		return
+	}
+	if ok {
+		m.chunksDone.Add(int64(n))
+	} else {
+		m.chunksFailed.Add(int64(n))
+	}
+}
+
 // RecordItemResult records one transfer_item's outcome (see
 // internal/engine/transfer.go's ItemFailure bookkeeping — one bad item
 // doesn't abort a run, but it's worth counting).
 func (m *Metrics) RecordItemResult(ok bool) {
+	if m == nil {
+		return
+	}
 	if ok {
 		m.itemsDone.Add(1)
 	} else {
@@ -109,6 +172,9 @@ func (m *Metrics) RecordItemResult(ok bool) {
 // restarts where a worker re-claimed an orphaned lease and continued a run
 // from its reconciled state (see docs/adr/0002).
 func (m *Metrics) RecordResume() {
+	if m == nil {
+		return
+	}
 	m.resumes.Add(1)
 }
 
@@ -117,7 +183,22 @@ func (m *Metrics) RecordResume() {
 // diffing pkg/transport.Progress.Retries snapshots — that field is a
 // point-in-time total for one item's transfer, not a per-call delta.
 func (m *Metrics) RecordRetry() {
+	if m == nil {
+		return
+	}
 	m.retries.Add(1)
+}
+
+// RecordRetries is the Progress.Retries-aware form of RecordRetry: given the
+// retry count a transport reported and how many of that item's retries have
+// already been counted, it records only the ones not yet seen. Use it when
+// the signal arrives as progress snapshots rather than from inside the retry
+// loop itself.
+func (m *Metrics) RecordRetries(reported, alreadyCounted int) {
+	if m == nil || reported <= alreadyCounted {
+		return
+	}
+	m.retries.Add(int64(reported - alreadyCounted))
 }
 
 // RecordRunStarted/RecordRunFinished track how many runs this process
@@ -126,10 +207,16 @@ func (m *Metrics) RecordRetry() {
 // RecordRunStarted with exactly one RecordRunFinished — including on the
 // error path — or active_runs drifts.
 func (m *Metrics) RecordRunStarted() {
+	if m == nil {
+		return
+	}
 	m.activeRuns.Add(1)
 }
 
 func (m *Metrics) RecordRunFinished() {
+	if m == nil {
+		return
+	}
 	m.activeRuns.Add(-1)
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/deziss/movexa/internal/observ"
 	"github.com/deziss/movexa/internal/store"
 	"github.com/deziss/movexa/pkg/movexatypes"
 	"github.com/deziss/movexa/pkg/transport"
@@ -36,6 +37,9 @@ type batchingSink struct {
 	// that created it, so it cannot read the scope off the Engine later.
 	scope  store.Scope
 	itemID uuid.UUID
+	// metrics is likewise captured rather than read off the Engine, for the
+	// same reason, and is nil for a caller that does not want counters.
+	metrics *observ.Metrics
 
 	mu      sync.Mutex
 	pending []store.ChunkUpdate
@@ -43,8 +47,8 @@ type batchingSink struct {
 	flushMu sync.Mutex // serializes actual flush calls so the timer goroutine and an explicit Flush never race each other's DB write.
 }
 
-func newBatchingSink(s *store.Store, sc store.Scope, itemID uuid.UUID) *batchingSink {
-	return &batchingSink{store: s, scope: sc, itemID: itemID}
+func newBatchingSink(s *store.Store, sc store.Scope, itemID uuid.UUID, m *observ.Metrics) *batchingSink {
+	return &batchingSink{store: s, scope: sc, itemID: itemID, metrics: m}
 }
 
 func (b *batchingSink) CommitChunk(ctx context.Context, c transport.Chunk) error {
@@ -97,5 +101,15 @@ func (b *batchingSink) Flush(ctx context.Context) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	return b.store.UpsertChunkStates(ctx, b.scope, batch)
+	if err := b.store.UpsertChunkStates(ctx, b.scope, batch); err != nil {
+		// The whole batch failed, so none of its chunks are durable — counted
+		// as failed rather than not counted at all, because a chunk that never
+		// lands is exactly what chunks_failed is for. The transfer itself fails
+		// too (the transport aborts on a CommitChunk error), so this cannot
+		// double-count against a chunk that later commits successfully.
+		b.metrics.RecordChunkResults(len(batch), false)
+		return err
+	}
+	b.metrics.RecordChunkResults(len(batch), true)
+	return nil
 }

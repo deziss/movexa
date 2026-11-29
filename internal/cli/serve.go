@@ -54,7 +54,8 @@ func runServe(cmd *cobra.Command, g *Globals, addr string, workers int) error {
 	if workers > 0 {
 		// srv.Metrics(), not a fresh observ.New(): the embedded worker's
 		// activity should show up on this same process's GET /metrics — see
-		// api.Server.Metrics's doc comment.
+		// api.Server.Metrics's doc comment. worker.New passes it on to the
+		// Engine, so the pipeline counters land on the same registry too.
 		w := worker.New(engine.New(s), queue.New(s), b, worker.Config{Concurrency: workers, Metrics: srv.Metrics()})
 		go func() {
 			if err := w.Run(ctx); err != nil {
