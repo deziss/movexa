@@ -177,6 +177,19 @@ func hashRange(ctx context.Context, sess connector.Session, key string, off, len
 // failure, not a content mismatch — those are recorded per-item and
 // iteration continues, same "one bad item doesn't sink the batch"
 // philosophy as Transfer).
+//
+// NOTE ON ENCRYPTION: this stage intentionally does NOT install the
+// ciphertext source view that Transfer and RunClaimed do, and adding it
+// would be a mistake. An encrypted run's stored digests (actual_digest,
+// chunk_state.digest) were computed by the transport over the bytes it
+// actually moved, which were already ciphertext, and item.Size is the
+// ciphertext size — so hashing the destination raw and comparing against
+// them matches with no key involved. Verification on an encrypted run
+// therefore needs no access to the KEK at all, which is the property that
+// lets a worker verify runs it cannot decrypt. The one place the source is
+// consulted is L2's mode/uid/gid comparison, and crypto.SourceSession passes
+// metadata through unchanged (it rewrites only Size), so even there the
+// answer is the same either way.
 func (e *Engine) VerifyRun(ctx context.Context, runID uuid.UUID, src, dst connector.Session, level movexatypes.VerifyLevel, algo connector.HashAlgo) ([]movexatypes.VerifyResult, error) {
 	items, err := e.Store.ListTransferItems(ctx, e.Scope, runID)
 	if err != nil {

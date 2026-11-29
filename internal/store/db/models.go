@@ -86,6 +86,7 @@ type Run struct {
 	LeaseExpires pgtype.Timestamptz `json:"lease_expires"`
 	StartedAt    pgtype.Timestamptz `json:"started_at"`
 	FinishedAt   pgtype.Timestamptz `json:"finished_at"`
+	KeyEnvelope  []byte             `json:"key_envelope"`
 }
 
 type Tenant struct {

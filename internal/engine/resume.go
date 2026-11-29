@@ -49,6 +49,17 @@ func (e *Engine) RunClaimed(ctx context.Context, run db.Run, src, dst connector.
 		return fmt.Errorf("engine: transport %q is not registered in this build", store.StrOrEmpty(run.Transport))
 	}
 
+	// Same ciphertext view Transfer installs (see there). RunClaimed needs it in
+	// its own right because it calls transferOneItem directly for the items it
+	// reconciles, bypassing Transfer's claim loop for those — an encrypted run
+	// resumed here without the wrapper would write plaintext chunks and then
+	// faithfully re-hash them at verify time, i.e. it would "verify" clean while
+	// corrupting the object.
+	src, err := e.encryptSourceFor(ctx, run, src)
+	if err != nil {
+		return fmt.Errorf("engine: prepare source: %w", err)
+	}
+
 	items, err := e.Store.ListItemsForResume(ctx, e.Scope, run.ID)
 	if err != nil {
 		return fmt.Errorf("engine: list items for resume: %w", err)

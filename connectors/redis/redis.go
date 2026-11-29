@@ -67,13 +67,13 @@ import (
 	"io"
 	"iter"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	redisclient "github.com/redis/go-redis/v9"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -97,8 +97,10 @@ const noTTLMillis = -1
 // expiry to carry", and -2 specifically means the key is gone.
 const ttlNoKey = time.Duration(-2)
 
-// secretRefEnvPrefix is the only SecretRef form that resolves in Phase 1.
-const secretRefEnvPrefix = "env:"
+// secretRefEnvPrefix names the historically supported SecretRef form. The
+// grammar itself now lives in internal/secret (env: / file: / vault:); this is
+// retained only for the error messages that name the scheme.
+const secretRefEnvPrefix = secret.SchemeEnv
 
 // Connector is the redis:// / rediss:// connector. Both schemes share this
 // implementation; useTLS is what distinguishes them at dial time.
@@ -181,10 +183,12 @@ func (c *Connector) dialOptions(ep connector.Endpoint) *redisclient.Options {
 		}
 	}
 
+	// Best-effort by existing contract: an unresolvable reference leaves the
+	// password already parsed out of the URI in place rather than failing the
+	// dial. Delegating to internal/secret is what adds file: and vault: here.
 	if ep.Secret != "" {
-		resolvedSecret := os.Getenv(strings.TrimPrefix(string(ep.Secret), secretRefEnvPrefix))
-		if resolvedSecret != "" {
-			opt.Password = resolvedSecret
+		if resolved, rerr := secret.NewResolver().ResolveRef(context.Background(), ep.Secret); rerr == nil && resolved != "" {
+			opt.Password = resolved
 		}
 	}
 

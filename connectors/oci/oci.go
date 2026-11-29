@@ -84,10 +84,11 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
-const secretRefEnvPrefix = "env:"
+const secretRefEnvPrefix = secret.SchemeEnv
 
 // wrapNotFoundOrErr distinguishes a real "no such tag/digest" (registry
 // reachable, just doesn't have this reference — an HTTP 404) from any
@@ -186,20 +187,14 @@ func resolvePassword(ep connector.Endpoint) (string, error) {
 	return "", nil // an anonymous-pull-capable public repository is legitimate; don't force a password.
 }
 
+// resolveSecretRef resolves one Endpoint.Secret reference by delegating to
+// internal/secret, the single owner of the reference grammar (env: / file: /
+// vault:). A per-call Resolver rather than a package-wide singleton is
+// deliberate: it caches nothing, so each Open sees the environment exactly as
+// it is now, which is the behaviour the pre-delegation version had and what the
+// env-var-driven tests here depend on.
 func resolveSecretRef(ref connector.SecretRef) (string, error) {
-	s := string(ref)
-	if !strings.HasPrefix(s, secretRefEnvPrefix) {
-		return "", fmt.Errorf("unsupported secret reference %q (only %q is supported today)", s, secretRefEnvPrefix+"VARNAME")
-	}
-	varName := strings.TrimPrefix(s, secretRefEnvPrefix)
-	if varName == "" {
-		return "", fmt.Errorf("secret reference %q names no env var", s)
-	}
-	v, ok := os.LookupEnv(varName)
-	if !ok || v == "" {
-		return "", fmt.Errorf("env var %s (from secret reference) is not set", varName)
-	}
-	return v, nil
+	return secret.NewResolver().ResolveRef(context.Background(), ref)
 }
 
 // Session is a live oci:// session rooted at one repository.

@@ -115,7 +115,7 @@ func TestClaimTranslatesNoRowsAndClaimsASeededRun(t *testing.T) {
 	}
 
 	_, runID := seedJobAndRun(t, s)
-	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{"transport":"stream","reason":"test"}`), 1024, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{"transport":"stream","reason":"test"}`), 1024, 1, nil); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
 
@@ -149,7 +149,7 @@ func TestRenewLeaseFencing(t *testing.T) {
 	q := queue.New(s)
 	_, runID := seedJobAndRun(t, s)
 
-	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{}`), 100, 1); err != nil {
+	if _, err := s.SetRunPlanned(ctx, sc, runID, "stream", []byte(`{}`), 100, 1, nil); err != nil {
 		t.Fatalf("SetRunPlanned: %v", err)
 	}
 	if _, err := s.ClaimRunByID(ctx, sc, runID, "worker-a"); err != nil {

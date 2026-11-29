@@ -76,6 +76,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -86,7 +87,7 @@ const partialSuffix = ".movexa-partial"
 
 // secretRefEnvPrefix is the only connector.SecretRef scheme resolved in
 // Phase 1 — see connectors/s3's identical constant and doc comment.
-const secretRefEnvPrefix = "env:"
+const secretRefEnvPrefix = secret.SchemeEnv
 
 const (
 	envUser            = "MOVEXA_SFTP_USER"
@@ -272,20 +273,14 @@ func secretIfConfigured(ep connector.Endpoint, wantAuth, envVar string) string {
 	return firstNonEmpty(os.Getenv(envVar))
 }
 
+// resolveSecretRef resolves one Endpoint.Secret reference by delegating to
+// internal/secret, the single owner of the reference grammar (env: / file: /
+// vault:). A per-call Resolver rather than a package-wide singleton is
+// deliberate: it caches nothing, so each Open sees the environment exactly as
+// it is now, which is the behaviour the pre-delegation version had and what the
+// env-var-driven tests here depend on.
 func resolveSecretRef(ref connector.SecretRef) (string, error) {
-	s := string(ref)
-	if !strings.HasPrefix(s, secretRefEnvPrefix) {
-		return "", fmt.Errorf("unsupported secret reference %q (only %q is supported in Phase 1)", s, secretRefEnvPrefix+"VARNAME")
-	}
-	varName := strings.TrimPrefix(s, secretRefEnvPrefix)
-	if varName == "" {
-		return "", fmt.Errorf("secret reference %q names no env var", s)
-	}
-	v, ok := os.LookupEnv(varName)
-	if !ok || v == "" {
-		return "", fmt.Errorf("env var %s (from secret reference) is not set", varName)
-	}
-	return v, nil
+	return secret.NewResolver().ResolveRef(context.Background(), ref)
 }
 
 // buildHostKeyCallback also returns the known_hosts path actually used (or
@@ -311,8 +306,17 @@ func buildHostKeyCallback(cfg sftpConfig) (callback ssh.HostKeyCallback, knownHo
 	if err := os.MkdirAll(path.Dir(known), 0o700); err != nil {
 		return nil, "", false, fmt.Errorf("create known_hosts directory: %w", err)
 	}
-	if _, err := os.OpenFile(known, os.O_CREATE|os.O_APPEND, 0o600); err != nil {
+	// Created (and closed) here rather than left to knownhosts.New to cope with,
+	// so the error can name the path. The handle must be closed: on Windows an
+	// open handle keeps the file undeletable, which turned a leak here into
+	// "TempDir RemoveAll cleanup: unlinkat ... known_hosts: used by another
+	// process" for every test in the package.
+	f, err := os.OpenFile(known, os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
 		return nil, "", false, fmt.Errorf("ensure known_hosts file %s exists: %w", known, err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, "", false, fmt.Errorf("close known_hosts file %s: %w", known, err)
 	}
 
 	base, err := knownhosts.New(known)

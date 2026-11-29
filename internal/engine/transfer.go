@@ -53,6 +53,17 @@ func (e *Engine) Transfer(ctx context.Context, runID uuid.UUID, src, dst connect
 		return fmt.Errorf("engine: transport %q is not registered in this build", store.StrOrEmpty(run.Transport))
 	}
 
+	// Encryption, transfer side: for a run that has a key envelope, read the
+	// source through its ciphertext view. Everything below — the Stat that sizes
+	// the task, the chunk layout derived from item.Size, and the digests the
+	// transport reports — then happens in ciphertext units automatically, because
+	// item.Size and item.ChunkSize were planned in those units (see
+	// planWithSessions) and a transport moves exactly what it reads.
+	src, err = e.encryptSourceFor(ctx, run, src)
+	if err != nil {
+		return fmt.Errorf("engine: prepare source: %w", err)
+	}
+
 	// Seed from the run's already-recorded progress, not zero — Resume calls
 	// Transfer again for whatever's left pending after reconciling the
 	// active/verifying set, and must not clobber the progress already

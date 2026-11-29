@@ -96,16 +96,17 @@ func decodeHCL(raw []byte, filename string) (movexatypes.JobSpec, error) {
 // produces the same error regardless of which encoding wrote the spec —
 // see toJobSpec's nil-handling and TestYAMLAndHCLProduceEquivalentJobSpec.
 type hclJobSpec struct {
-	Version   string           `hcl:"version,optional"`
-	Name      string           `hcl:"name,optional"`
-	Mode      string           `hcl:"mode,optional"`
-	Transport string           `hcl:"transport,optional"`
-	Schedule  string           `hcl:"schedule,optional"`
-	Source    *hclEndpointSpec `hcl:"source,block"`
-	Dest      *hclEndpointSpec `hcl:"dest,block"`
-	Verify    *hclVerifySpec   `hcl:"verify,block"`
-	Options   *hclOptions      `hcl:"options,block"`
-	Filters   *hclFilters      `hcl:"filters,block"`
+	Version    string           `hcl:"version,optional"`
+	Name       string           `hcl:"name,optional"`
+	Mode       string           `hcl:"mode,optional"`
+	Transport  string           `hcl:"transport,optional"`
+	Schedule   string           `hcl:"schedule,optional"`
+	Source     *hclEndpointSpec `hcl:"source,block"`
+	Dest       *hclEndpointSpec `hcl:"dest,block"`
+	Verify     *hclVerifySpec   `hcl:"verify,block"`
+	Options    *hclOptions      `hcl:"options,block"`
+	Filters    *hclFilters      `hcl:"filters,block"`
+	Encryption *hclEncryption   `hcl:"encryption,block"`
 }
 
 type hclEndpointSpec struct {
@@ -128,6 +129,12 @@ type hclOptions struct {
 	BWLimit     string `hcl:"bw_limit,optional"`
 	Encrypt     bool   `hcl:"encrypt,optional"`
 	Atomic      bool   `hcl:"atomic,optional"`
+}
+
+type hclEncryption struct {
+	Enabled bool   `hcl:"enabled,optional"`
+	Cipher  string `hcl:"cipher,optional"`
+	KEK     string `hcl:"kek,optional"`
 }
 
 type hclFilters struct {
@@ -159,6 +166,13 @@ func (h hclJobSpec) toJobSpec() movexatypes.JobSpec {
 	}
 	if h.Filters != nil {
 		s.Filters = h.Filters.toFilters()
+	}
+	if h.Encryption != nil {
+		s.Encryption = movexatypes.EncryptionSpec{
+			Enabled: h.Encryption.Enabled,
+			Cipher:  h.Encryption.Cipher,
+			KEK:     h.Encryption.KEK,
+		}
 	}
 	return s
 }

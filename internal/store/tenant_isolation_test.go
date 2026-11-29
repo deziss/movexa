@@ -224,7 +224,7 @@ func TestTenantIsolationAcrossEveryScopedStoreMethod(t *testing.T) {
 			}
 		}
 
-		_, err = s.SetRunPlanned(ctx, A, b.runID, "stream", []byte(`{}`), 999, 9)
+		_, err = s.SetRunPlanned(ctx, A, b.runID, "stream", []byte(`{}`), 999, 9, nil)
 		wantNoRows(t, "SetRunPlanned", err)
 		_, err = s.ClaimRunByID(ctx, A, b.runID, "thief")
 		wantNoRows(t, "ClaimRunByID", err)

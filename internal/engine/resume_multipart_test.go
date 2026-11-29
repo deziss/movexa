@@ -29,6 +29,29 @@ func s3TestConfig() (endpoint, bucket, accessKey, secretKey string) {
 		envOr("MOVEXA_TEST_S3_SECRET_KEY", "password123")
 }
 
+// probeS3 opens the destination endpoint the test is about to use and issues
+// the same Stat-based reachability probe connectors/s3/s3_test.go uses. It has
+// to run before Plan, because an unreachable S3 endpoint makes Plan fail
+// outright rather than yielding a session that could be probed afterwards.
+func probeS3(endpoint, bucket, accessKey, secretKey string) error {
+	uri := fmt.Sprintf("s3://%s/__movexa_probe__?endpoint=%s&path_style=true&region=us-east-1&access_key=%s&secret_key=%s",
+		bucket, endpoint, accessKey, secretKey)
+	ep, conn, err := connector.OpenURI(uri, "")
+	if err != nil {
+		return err
+	}
+	sess, err := conn.Open(context.Background(), ep)
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	_, err = sess.Stat(context.Background(), "__movexa_reachability_probe__")
+	if errors.Is(err, connector.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 func envOr(name, def string) string {
 	if v := os.Getenv(name); v != "" {
 		return v
@@ -49,6 +72,13 @@ func envOr(name, def string) string {
 func TestResumeReconcilesMultipartUploadViaListParts(t *testing.T) {
 	endpoint, bucket, accessKey, secretKey := s3TestConfig()
 	srcRoot := t.TempDir()
+
+	// Probe the backend before Plan: Plan's own failure to open the
+	// destination is a hard error, so a missing MinIO has to be detected with
+	// the same Stat-based reachability convention connectors/s3 uses.
+	if err := probeS3(endpoint, bucket, accessKey, secretKey); err != nil {
+		t.Skipf("no reachable test MinIO at %s (bucket %s): %v", endpoint, bucket, err)
+	}
 
 	const partSize = 5 << 20 // S3's own multipart minimum.
 	content := make([]byte, partSize*2+1<<20)

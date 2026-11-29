@@ -13,10 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/deziss/movexa/internal/fsx"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -164,7 +162,9 @@ func (s *Session) Stat(_ context.Context, key string) (connector.Object, error) 
 }
 
 func (s *Session) NewReader(_ context.Context, key string, off, length int64) (io.ReadCloser, error) {
-	f, err := os.Open(s.fullPath(key))
+	// fsx, not os: a read in flight must not block a later Commit from replacing
+	// the file (see internal/fsx).
+	f, err := fsx.Open(s.fullPath(key))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %s", connector.ErrNotFound, key)
@@ -206,7 +206,7 @@ func (s *Session) NewWriter(_ context.Context, key string, off, total int64, _ c
 	// size file, it changes nothing (Linux truncate(2) only touches bytes
 	// outside the new size). A fresh transfer just gets an empty file from
 	// O_CREATE, so this has no effect on the non-resume path either.
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := fsx.OpenFile(tmp, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("local: open staging file for %s: %w", key, err)
 	}
@@ -263,7 +263,7 @@ func (w *Writer) Commit(_ context.Context) (connector.Object, error) {
 	if err := w.f.Close(); err != nil {
 		return connector.Object{}, fmt.Errorf("local: close staging file: %w", err)
 	}
-	if err := os.Rename(w.tmp, w.dst); err != nil {
+	if err := fsx.Rename(w.tmp, w.dst); err != nil {
 		return connector.Object{}, fmt.Errorf("local: atomic rename %s -> %s: %w", w.tmp, w.dst, err)
 	}
 	info, err := os.Lstat(w.dst)
@@ -320,19 +320,19 @@ func (s *Session) CopyFrom(_ context.Context, src connector.Session, srcKey, dst
 		return connector.Object{}, err
 	}
 
-	in, err := os.Open(srcPath)
+	in, err := fsx.Open(srcPath)
 	if err != nil {
 		return connector.Object{}, err
 	}
 	defer in.Close()
 
 	tmp := dstPath + partialSuffix
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := fsx.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return connector.Object{}, err
 	}
 
-	if cloneErr := unix.IoctlFileClone(int(out.Fd()), int(in.Fd())); cloneErr != nil {
+	if cloneErr := tryClone(out.Fd(), in.Fd()); cloneErr != nil {
 		// Reflink unavailable (cross-device, or filesystem doesn't support
 		// FICLONE) — fall back to a plain copy. Not an error condition.
 		if _, err := out.Seek(0, io.SeekStart); err != nil {
@@ -355,7 +355,7 @@ func (s *Session) CopyFrom(_ context.Context, src connector.Session, srcKey, dst
 		os.Remove(tmp)
 		return connector.Object{}, err
 	}
-	if err := os.Rename(tmp, dstPath); err != nil {
+	if err := fsx.Rename(tmp, dstPath); err != nil {
 		return connector.Object{}, err
 	}
 
@@ -383,7 +383,7 @@ func (s *Session) StatPartial(_ context.Context, key string) (connector.Object, 
 }
 
 func (s *Session) NewPartialReader(_ context.Context, key string, off, length int64) (io.ReadCloser, error) {
-	f, err := os.Open(s.fullPath(key) + partialSuffix)
+	f, err := fsx.Open(s.fullPath(key) + partialSuffix)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: no partial for %s", connector.ErrNotFound, key)
@@ -421,14 +421,14 @@ func (s *Session) ReadMeta(_ context.Context, key string) (map[string]string, er
 	if err != nil {
 		return nil, err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
+	uid, gid, ok := ownerOf(info)
 	if !ok {
-		return nil, fmt.Errorf("%w: no syscall.Stat_t for %s on this platform", connector.ErrNotSupported, key)
+		return nil, fmt.Errorf("%w: no POSIX ownership metadata available for %s on this platform", connector.ErrNotSupported, key)
 	}
 	return map[string]string{
 		"mode": fmt.Sprintf("%o", info.Mode().Perm()),
-		"uid":  fmt.Sprint(st.Uid),
-		"gid":  fmt.Sprint(st.Gid),
+		"uid":  fmt.Sprint(uid),
+		"gid":  fmt.Sprint(gid),
 	}, nil
 }
 
@@ -457,7 +457,7 @@ func (s *Session) WriteMeta(_ context.Context, key string, m map[string]string) 
 				return fmt.Errorf("local: parse gid %q: %w", gidStr, err)
 			}
 		}
-		if err := os.Chown(path, uid, gid); err != nil {
+		if err := applyOwner(path, uid, gid); err != nil {
 			return err
 		}
 	}
@@ -472,18 +472,19 @@ func objectFromInfo(key string, info fs.FileInfo) connector.Object {
 	case info.IsDir():
 		kind = connector.KindDir
 	}
-	obj := connector.Object{
+	// Ownership is POSIX-only; off-POSIX it is reported as -1/-1 rather than
+	// invented, so verification treats it as absent instead of as a mismatch.
+	uid, gid := -1, -1
+	if u, g, ok := ownerOf(info); ok {
+		uid, gid = u, g
+	}
+	return connector.Object{
 		Key:     key,
 		Kind:    kind,
 		Size:    info.Size(),
 		ModTime: info.ModTime(),
 		Mode:    uint32(info.Mode().Perm()),
-		UID:     -1,
-		GID:     -1,
+		UID:     uid,
+		GID:     gid,
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		obj.UID = int(st.Uid)
-		obj.GID = int(st.Gid)
-	}
-	return obj
 }

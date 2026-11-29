@@ -1,0 +1,26 @@
+-- Client-side envelope encryption (see internal/crypto).
+--
+-- One column, on runs, because everything it describes is per-run: the run's
+-- data key, the cipher it was sealed with, and the nonce prefix. The DEK itself
+-- is never stored -- only its envelope, i.e. the DEK encrypted under a KEK that
+-- lives outside the database (see encryption.kek in a job spec and
+-- internal/secret). Reading this column therefore reveals nothing about the
+-- payload; it is what lets ANY node re-derive the run's nonces after a crash,
+-- which a resumed run must do or it cannot decrypt chunks it already wrote.
+--
+-- Why a column rather than a key inside the existing runs.decision JSONB:
+-- decision is the transport selector's output, a diagnostic blob that
+-- `movexa plan --explain` prints and the API echoes. Key material has different
+-- durability, access, and backup properties than a diagnostic, and sharing a
+-- JSONB value would mean a tool that rewrites decision (or a future
+-- re-selection on resume) can silently destroy a run's only copy of its wrapped
+-- DEK. A dedicated column also makes "which runs are encrypted" a cheap query,
+-- which is the first thing an operator wants after losing a KEK.
+--
+-- Nullable with no default: an unencrypted run writes NULL and pays nothing.
+--
+-- No index. "Which runs are encrypted" is an operational audit question answered
+-- by a scan over runs (which is small -- one row per run, not per item), and a
+-- partial index would be indexed by nothing useful: the only lookup by this
+-- column's presence has no other predicate to combine with.
+ALTER TABLE runs ADD COLUMN key_envelope BYTEA;

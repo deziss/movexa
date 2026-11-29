@@ -49,18 +49,10 @@ func Decode(raw []byte) (movexatypes.JobSpec, error) {
 }
 
 func applyDefaults(s *movexatypes.JobSpec) {
-	if s.Source.URI != "" && !strings.Contains(s.Source.URI, "://") && (strings.HasPrefix(s.Source.URI, "/") || strings.HasPrefix(s.Source.URI, "./") || strings.HasPrefix(s.Source.URI, "~")) {
-		s.Source.URI = "file://" + s.Source.URI
-	}
-	if strings.HasPrefix(s.Source.URI, "file://") && !strings.HasPrefix(s.Source.URI, "file:///") {
-		s.Source.URI = strings.Replace(s.Source.URI, "file://", "file:///", 1)
-	}
-	if s.Dest.URI != "" && !strings.Contains(s.Dest.URI, "://") && (strings.HasPrefix(s.Dest.URI, "/") || strings.HasPrefix(s.Dest.URI, "./") || strings.HasPrefix(s.Dest.URI, "~")) {
-		s.Dest.URI = "file://" + s.Dest.URI
-	}
-	if strings.HasPrefix(s.Dest.URI, "file://") && !strings.HasPrefix(s.Dest.URI, "file:///") {
-		s.Dest.URI = strings.Replace(s.Dest.URI, "file://", "file:///", 1)
-	}
+	// One normalization rule, shared with internal/store's DecodeJobSpec and
+	// with the parse-time repair in pkg/connector — see movexatypes.NormalizeURI.
+	s.Source.NormalizeURI()
+	s.Dest.NormalizeURI()
 	if s.Mode == "" {
 		s.Mode = movexatypes.ModeOneshot
 	}
@@ -111,6 +103,9 @@ func validate(s movexatypes.JobSpec) error {
 		if _, err := ParseRate(s.Options.BWLimit); err != nil {
 			errs = append(errs, fmt.Sprintf("options.bw_limit: %v", err))
 		}
+	}
+	if err := validateEncryption(s); err != nil {
+		errs = append(errs, err.Error())
 	}
 	if s.Filters.MinSize != "" {
 		if _, err := ParseSize(s.Filters.MinSize); err != nil {

@@ -41,11 +41,9 @@
 //     literal secret in a job spec file; this exists so tests can point at a
 //     local MinIO without wiring a SecretRef at all. Documented here, not
 //     hidden, precisely so nobody mistakes it for the production path.
-//  2. ep.Secret, resolved via resolveSecretRef — the production path. Only
-//     one reference scheme is supported in Phase 1: "env:VARNAME" reads
-//     VARNAME from the process environment (internal/secret does not exist
-//     yet as a shared package; this is the same resolution internal/secret
-//     is expected to centralize later — see docs/ARCHITECTURE.md).
+//  2. ep.Secret, resolved via resolveSecretRef — the production path. The
+//     reference grammar (env:VARNAME, file:PATH, vault:PATH#KEY) belongs to
+//     internal/secret; a literal there is refused rather than passed through.
 //  3. $MOVEXA_S3_SECRET_KEY — lets tests/dev skip wiring a SecretRef entirely
 //     by just setting the env var, matching docker-compose.yml's convention.
 //
@@ -76,6 +74,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -89,10 +88,10 @@ const (
 	envRegion    = "MOVEXA_S3_REGION"
 )
 
-// secretRefEnvPrefix is the only connector.SecretRef scheme this connector
-// resolves in Phase 1 (internal/secret doesn't exist yet — see the package
-// doc comment).
-const secretRefEnvPrefix = "env:"
+// secretRefEnvPrefix names the reference scheme operators reach for most. It is
+// the internal/secret scheme constant, kept as a local alias because the
+// "nothing resolved" error below spells the scheme out in its advice.
+const secretRefEnvPrefix = secret.SchemeEnv
 
 // defaultRegion is used when no region is configured anywhere. MinIO ignores
 // the value; the SDK still requires a non-empty string to sign requests.
@@ -227,23 +226,14 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// resolveSecretRef resolves the one SecretRef scheme this connector supports
-// in Phase 1. It never returns the resolved value inside an error — only the
-// env var NAME, which is not itself sensitive.
+// resolveSecretRef resolves one Endpoint.Secret reference by delegating to
+// internal/secret, the single owner of the reference grammar (env: / file: /
+// vault:). A per-call Resolver rather than a package-wide singleton is
+// deliberate: it caches nothing, so each Open sees the environment exactly as
+// it is now, which is the behaviour the pre-delegation version had and what the
+// env-var-driven tests here depend on.
 func resolveSecretRef(ref connector.SecretRef) (string, error) {
-	s := string(ref)
-	if !strings.HasPrefix(s, secretRefEnvPrefix) {
-		return "", fmt.Errorf("unsupported secret reference %q (only %q is supported in Phase 1)", s, secretRefEnvPrefix+"VARNAME")
-	}
-	varName := strings.TrimPrefix(s, secretRefEnvPrefix)
-	if varName == "" {
-		return "", fmt.Errorf("secret reference %q names no env var", s)
-	}
-	v, ok := os.LookupEnv(varName)
-	if !ok || v == "" {
-		return "", fmt.Errorf("env var %s (from secret reference) is not set", varName)
-	}
-	return v, nil
+	return secret.NewResolver().ResolveRef(context.Background(), ref)
 }
 
 // Session is a live s3:// session bound to one bucket + key prefix.

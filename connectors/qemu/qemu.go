@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/deziss/movexa/internal/fsx"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -245,7 +246,10 @@ func (s *Session) Stat(ctx context.Context, key string) (connector.Object, error
 
 func (s *Session) NewReader(ctx context.Context, key string, off, length int64) (io.ReadCloser, error) {
 	full := s.fullPath(key)
-	f, err := os.Open(full)
+	// fsx, not os: an open read must not block a later Commit from replacing the
+	// image (see internal/fsx). Disk images are exactly the case where a reader
+	// outlives nothing — the test that reads then rewrites is the real usage.
+	f, err := fsx.Open(full)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %s", connector.ErrNotFound, key)
@@ -282,7 +286,7 @@ func (s *Session) NewWriter(ctx context.Context, key string, off, total int64, o
 		return nil, fmt.Errorf("qemu: mkdir for %s: %w", key, err)
 	}
 
-	tmpFile, err := os.CreateTemp(dir, ".movexa-qemu-partial-*")
+	tmpFile, err := fsx.CreateTemp(dir, ".movexa-qemu-partial-*")
 	if err != nil {
 		return nil, fmt.Errorf("qemu: create temp for %s: %w", key, err)
 	}
@@ -316,7 +320,7 @@ func (w *Writer) Commit(ctx context.Context) (connector.Object, error) {
 	_ = w.tmpFile.Sync()
 	_ = w.tmpFile.Close()
 
-	if err := os.Rename(tmpName, w.destPath); err != nil {
+	if err := fsx.Rename(tmpName, w.destPath); err != nil {
 		_ = os.Remove(tmpName)
 		return connector.Object{}, fmt.Errorf("qemu: commit rename for %s: %w", w.key, err)
 	}

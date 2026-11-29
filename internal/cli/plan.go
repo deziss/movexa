@@ -89,6 +89,12 @@ func printPlanTable(cmd *cobra.Command, plan movexatypes.Plan, explain bool) err
 	if explain {
 		fmt.Fprintf(w, "  (transport chosen by internal/selector's scored rule table; see docs/ENGINE.md)\n")
 	}
+	// Encryption gets its own line because it changes what the destination will
+	// hold: an operator who plans an encrypted job and sees byte counts with no
+	// mention of encryption would reasonably expect readable files at the far end.
+	if plan.Encrypted {
+		fmt.Fprintf(w, "content:   encrypted (%s); the destination is unreadable without the job's KEK\n", plan.Cipher)
+	}
 	fmt.Fprintln(w)
 
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -103,6 +109,12 @@ func printPlanTable(cmd *cobra.Command, plan movexatypes.Plan, explain bool) err
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%d to create, %d to update, %d to delete, %d unchanged — %d bytes total\n",
 		plan.Counts.Create, plan.Counts.Update, plan.Counts.Delete, plan.Counts.Skip, plan.TotalBytes)
+	// WireBytes differs from the byte total above only when encrypted, where it is
+	// what the destination actually grows by. Quoting both keeps the operator's
+	// own file sizes as the headline number instead of Movexa's framing overhead.
+	if plan.Encrypted && plan.WireBytes != plan.TotalBytes {
+		fmt.Fprintf(w, "%d bytes written to the destination (ciphertext, incl. framing overhead)\n", plan.WireBytes)
+	}
 	return nil
 }
 

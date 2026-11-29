@@ -288,18 +288,11 @@ func DecodeJobSpec(j db.Job) (movexatypes.JobSpec, error) {
 	if err := json.Unmarshal(j.Spec, &spec); err != nil {
 		return movexatypes.JobSpec{}, fmt.Errorf("store: unmarshal job spec: %w", err)
 	}
-	if spec.Source.URI != "" && !strings.Contains(spec.Source.URI, "://") && (strings.HasPrefix(spec.Source.URI, "/") || strings.HasPrefix(spec.Source.URI, "./") || strings.HasPrefix(spec.Source.URI, "~")) {
-		spec.Source.URI = "file://" + spec.Source.URI
-	}
-	if strings.HasPrefix(spec.Source.URI, "file://") && !strings.HasPrefix(spec.Source.URI, "file:///") {
-		spec.Source.URI = strings.Replace(spec.Source.URI, "file://", "file:///", 1)
-	}
-	if spec.Dest.URI != "" && !strings.Contains(spec.Dest.URI, "://") && (strings.HasPrefix(spec.Dest.URI, "/") || strings.HasPrefix(spec.Dest.URI, "./") || strings.HasPrefix(spec.Dest.URI, "~")) {
-		spec.Dest.URI = "file://" + spec.Dest.URI
-	}
-	if strings.HasPrefix(spec.Dest.URI, "file://") && !strings.HasPrefix(spec.Dest.URI, "file:///") {
-		spec.Dest.URI = strings.Replace(spec.Dest.URI, "file://", "file:///", 1)
-	}
+	// Same rule spec.applyDefaults applied when the spec was first admitted, so
+	// a job stored under an older spelling still resolves. Idempotent, which is
+	// what makes re-normalizing on the read path safe.
+	spec.Source.NormalizeURI()
+	spec.Dest.NormalizeURI()
 	return spec, nil
 }
 
@@ -374,17 +367,25 @@ func (s *Store) ListRuns(ctx context.Context, sc Scope, jobID *uuid.UUID, status
 // transport.Decision, pre-marshaled to JSON by the caller so this package
 // doesn't need to depend on pkg/transport for one field), and the totals
 // `movexa plan` reports. Tenant scoping: join through jobs.tenant_id.
-func (s *Store) SetRunPlanned(ctx context.Context, sc Scope, runID uuid.UUID, transport string, decisionJSON []byte, totalBytes int64, itemsTotal int32) (db.Run, error) {
+//
+// keyEnvelope is the encoded crypto.Envelope for a client-side-encrypted run, or
+// nil for a normal one (see migration 000004). It travels with this call and
+// nothing else because a run must not become claimable before its key is
+// durable: whoever resumes an encrypted run needs the envelope to rebuild the
+// nonce prefix, and a run that lost it has unreadable ciphertext on the
+// destination. Pass nil unless encryption is on.
+func (s *Store) SetRunPlanned(ctx context.Context, sc Scope, runID uuid.UUID, transport string, decisionJSON []byte, totalBytes int64, itemsTotal int32, keyEnvelope []byte) (db.Run, error) {
 	if err := sc.check(); err != nil {
 		return db.Run{}, err
 	}
 	return s.q.SetRunPlanned(ctx, s.pool, db.SetRunPlannedParams{
-		ID:         runID,
-		TenantID:   sc.arg(),
-		Transport:  nullString(transport),
-		Decision:   decisionJSON,
-		TotalBytes: totalBytes,
-		ItemsTotal: itemsTotal,
+		ID:          runID,
+		TenantID:    sc.arg(),
+		Transport:   nullString(transport),
+		Decision:    decisionJSON,
+		TotalBytes:  totalBytes,
+		ItemsTotal:  itemsTotal,
+		KeyEnvelope: keyEnvelope,
 	})
 }
 

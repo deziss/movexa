@@ -19,7 +19,6 @@ services:
       MOVEXA_S3_ACCESS_KEY: "admin"
       MOVEXA_S3_SECRET_KEY: "password123"
       MOVEXA_S3_PATH_STYLE: "true"
-      MOVEXA_TEMPORAL_ADDR: "temporal:7233"          # reserved — unused until Phase 7; requires --profile workflow
       MOVEXA_API_TOKEN: "dev-token"
     networks:
       - default

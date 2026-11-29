@@ -180,10 +180,20 @@ func TestVerifyItemL2DetectsPermissionMismatch(t *testing.T) {
 		t.Fatalf("Transfer: %v", err)
 	}
 
-	if err := os.Chmod(filepath.Join(dstRoot, "a.txt"), 0o600); err != nil {
+	// 0400 vs 0644, not 0600 vs 0644: Windows' read-only attribute can only
+	// express "writable" or "not", and Go reports those as 0666 and 0444
+	// respectively, so the owner-only-vs-owner-and-group distinction this test
+	// used to make is invisible there. A read-only-vs-writable split is
+	// representable on every platform and still exercises the same L2 rule.
+	src := filepath.Join(srcRoot, "a.txt")
+	dst := filepath.Join(dstRoot, "a.txt")
+	// The read-only file would make t.TempDir's RemoveAll fail on Windows, and
+	// cleanups run LIFO, so these run before the directories are removed.
+	t.Cleanup(func() { os.Chmod(src, 0o666); os.Chmod(dst, 0o666) })
+	if err := os.Chmod(dst, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(srcRoot, "a.txt"), 0o644); err != nil {
+	if err := os.Chmod(src, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -193,7 +203,7 @@ func TestVerifyItemL2DetectsPermissionMismatch(t *testing.T) {
 		t.Fatalf("VerifyItem: %v", err)
 	}
 	if vr.OK {
-		t.Fatal("VerifyItem.OK = true, want false — permissions differ (0600 vs 0644)")
+		t.Fatal("VerifyItem.OK = true, want false — permissions differ (0400 vs 0644)")
 	}
 }
 

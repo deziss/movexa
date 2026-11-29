@@ -24,7 +24,7 @@ WHERE id = (
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
-RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
+RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at, key_envelope
 `
 
 type ClaimRunParams struct {
@@ -68,6 +68,7 @@ func (q *Queries) ClaimRun(ctx context.Context, db DBTX, arg ClaimRunParams) (Ru
 		&i.LeaseExpires,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.KeyEnvelope,
 	)
 	return i, err
 }
@@ -81,7 +82,7 @@ WHERE runs.id = $3
   AND (runs.lease_expires IS NULL OR runs.lease_expires < now())
   AND ($4::uuid IS NULL
        OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $4))
-RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
+RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at, key_envelope
 `
 
 type ClaimRunByIDParams struct {
@@ -120,6 +121,7 @@ func (q *Queries) ClaimRunByID(ctx context.Context, db DBTX, arg ClaimRunByIDPar
 		&i.LeaseExpires,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.KeyEnvelope,
 	)
 	return i, err
 }
@@ -131,7 +133,7 @@ SELECT $1::uuid, 'planning'
 WHERE ($2::uuid IS NULL
        OR EXISTS (SELECT 1 FROM jobs j
                   WHERE j.id = $1::uuid AND j.tenant_id = $2))
-RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
+RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at, key_envelope
 `
 
 type CreateRunParams struct {
@@ -172,12 +174,13 @@ func (q *Queries) CreateRun(ctx context.Context, db DBTX, arg CreateRunParams) (
 		&i.LeaseExpires,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.KeyEnvelope,
 	)
 	return i, err
 }
 
 const getLastRun = `-- name: GetLastRun :one
-SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at, runs.key_envelope FROM runs
 WHERE ($1::uuid IS NULL
        OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $1))
 ORDER BY runs.started_at DESC NULLS LAST, runs.id DESC
@@ -206,12 +209,13 @@ func (q *Queries) GetLastRun(ctx context.Context, db DBTX, tenantID pgtype.UUID)
 		&i.LeaseExpires,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.KeyEnvelope,
 	)
 	return i, err
 }
 
 const getLastRunForJob = `-- name: GetLastRunForJob :one
-SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at, runs.key_envelope FROM runs
 WHERE runs.job_id = $1
   AND ($2::uuid IS NULL
        OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $2))
@@ -242,12 +246,13 @@ func (q *Queries) GetLastRunForJob(ctx context.Context, db DBTX, arg GetLastRunF
 		&i.LeaseExpires,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.KeyEnvelope,
 	)
 	return i, err
 }
 
 const getRun = `-- name: GetRun :one
-SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at, runs.key_envelope FROM runs
 WHERE runs.id = $1
   AND ($2::uuid IS NULL
        OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $2))
@@ -276,12 +281,13 @@ func (q *Queries) GetRun(ctx context.Context, db DBTX, arg GetRunParams) (Run, e
 		&i.LeaseExpires,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.KeyEnvelope,
 	)
 	return i, err
 }
 
 const listRuns = `-- name: ListRuns :many
-SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at FROM runs
+SELECT runs.id, runs.job_id, runs.status, runs.transport, runs.decision, runs.total_bytes, runs.bytes_done, runs.items_total, runs.items_done, runs.error, runs.worker_id, runs.lease_expires, runs.started_at, runs.finished_at, runs.key_envelope FROM runs
 WHERE ($1::uuid IS NULL OR runs.job_id = $1)
   AND ($2::text IS NULL OR runs.status = $2)
   AND ($3::uuid IS NULL
@@ -329,6 +335,7 @@ func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]
 			&i.LeaseExpires,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.KeyEnvelope,
 		); err != nil {
 			return nil, err
 		}
@@ -374,32 +381,43 @@ func (q *Queries) RenewLease(ctx context.Context, db DBTX, arg RenewLeaseParams)
 const setRunPlanned = `-- name: SetRunPlanned :one
 UPDATE runs
 SET status = 'planned', transport = $1, decision = $2,
-    total_bytes = $3, items_total = $4
-WHERE runs.id = $5
-  AND ($6::uuid IS NULL
-       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $6))
-RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at
+    total_bytes = $3, items_total = $4,
+    key_envelope = $5
+WHERE runs.id = $6
+  AND ($7::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = $7))
+RETURNING id, job_id, status, transport, decision, total_bytes, bytes_done, items_total, items_done, error, worker_id, lease_expires, started_at, finished_at, key_envelope
 `
 
 type SetRunPlannedParams struct {
-	Transport  *string     `json:"transport"`
-	Decision   []byte      `json:"decision"`
-	TotalBytes int64       `json:"total_bytes"`
-	ItemsTotal int32       `json:"items_total"`
-	ID         uuid.UUID   `json:"id"`
-	TenantID   pgtype.UUID `json:"tenant_id"`
+	Transport   *string     `json:"transport"`
+	Decision    []byte      `json:"decision"`
+	TotalBytes  int64       `json:"total_bytes"`
+	ItemsTotal  int32       `json:"items_total"`
+	KeyEnvelope []byte      `json:"key_envelope"`
+	ID          uuid.UUID   `json:"id"`
+	TenantID    pgtype.UUID `json:"tenant_id"`
 }
 
 // Transition planning -> planned once Discover+Plan have materialized
 // plan_items and the transport selector has decided. decision is the
 // persisted Decision JSON (transport.Decision) — what `movexa plan --explain`
 // prints and what the API surfaces on GET /runs/{id}.
+//
+// key_envelope is the run's wrapped data key for client-side encryption
+// (internal/crypto, migration 000004), NULL for an unencrypted run. It is set
+// HERE rather than by a separate statement on purpose: a run must never be
+// claimable by a worker before its envelope is durable, because a run whose key
+// is lost mid-flight has already written ciphertext nobody can read. Writing it
+// in the same UPDATE that leaves 'planning' makes "claimable" and
+// "key recoverable" the same instant, with no window and no second transaction.
 func (q *Queries) SetRunPlanned(ctx context.Context, db DBTX, arg SetRunPlannedParams) (Run, error) {
 	row := db.QueryRow(ctx, setRunPlanned,
 		arg.Transport,
 		arg.Decision,
 		arg.TotalBytes,
 		arg.ItemsTotal,
+		arg.KeyEnvelope,
 		arg.ID,
 		arg.TenantID,
 	)
@@ -419,6 +437,7 @@ func (q *Queries) SetRunPlanned(ctx context.Context, db DBTX, arg SetRunPlannedP
 		&i.LeaseExpires,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.KeyEnvelope,
 	)
 	return i, err
 }

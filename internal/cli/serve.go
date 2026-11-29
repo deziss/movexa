@@ -55,7 +55,7 @@ func runServe(cmd *cobra.Command, g *Globals, addr string, workers int) error {
 		// srv.Metrics(), not a fresh observ.New(): the embedded worker's
 		// activity should show up on this same process's GET /metrics — see
 		// api.Server.Metrics's doc comment.
-		w := worker.New(engine.New(s), queue.NewFromEnv(s), b, worker.Config{Concurrency: workers, Metrics: srv.Metrics()})
+		w := worker.New(engine.New(s), queue.New(s), b, worker.Config{Concurrency: workers, Metrics: srv.Metrics()})
 		go func() {
 			if err := w.Run(ctx); err != nil {
 				fmt.Fprintf(out, "embedded worker stopped: %v\n", err)

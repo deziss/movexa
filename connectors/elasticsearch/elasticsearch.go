@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -79,8 +80,12 @@ func (c *Connector) Open(ctx context.Context, ep connector.Endpoint) (connector.
 		}
 	}
 
+	// Best-effort by existing contract: a reference that fails to resolve leaves
+	// whatever credential the URI's userinfo carried in place, rather than
+	// failing Open. What delegating to internal/secret adds here is the file:
+	// and vault: schemes and proper scheme validation.
 	if ep.Secret != "" {
-		if resolved := os.Getenv(strings.TrimPrefix(string(ep.Secret), "env:")); resolved != "" {
+		if resolved, rerr := secret.NewResolver().ResolveRef(ctx, ep.Secret); rerr == nil {
 			pass = resolved
 		}
 	}

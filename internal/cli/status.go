@@ -83,6 +83,11 @@ func printStatus(cmd *cobra.Command, run db.Run) {
 	fmt.Fprintf(w, "transport\t%s\n", store.StrOrEmpty(run.Transport))
 	fmt.Fprintf(w, "bytes\t%d / %d\n", run.BytesDone, run.TotalBytes)
 	fmt.Fprintf(w, "items\t%d / %d\n", run.ItemsDone, run.ItemsTotal)
+	// The byte counts above are ciphertext for an encrypted run, so saying so is
+	// what stops an operator reading a stalled-looking size as a bug.
+	if len(run.KeyEnvelope) > 0 {
+		fmt.Fprintf(w, "content\tencrypted (bytes shown are ciphertext; needs the job's KEK to read)\n")
+	}
 	if run.Error != nil {
 		fmt.Fprintf(w, "error\t%s\n", *run.Error)
 	}

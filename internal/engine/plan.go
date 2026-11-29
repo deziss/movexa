@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/deziss/movexa/internal/crypto"
 	"github.com/deziss/movexa/internal/selector"
 	"github.com/deziss/movexa/internal/spec"
 	"github.com/deziss/movexa/internal/store"
@@ -118,7 +119,37 @@ func (e *Engine) planWithSessions(
 	srcEp, dstEp connector.Endpoint, srcConn, dstConn connector.Connector,
 	src, dst connector.Session,
 ) (PlanResult, error) {
-	srcObjs, err := discoverAll(ctx, src)
+	// Encryption, plan side, in one paragraph: discover through the ciphertext
+	// view so every size downstream is a ciphertext size, mint the run's data
+	// key, and persist its envelope in the same statement that makes the run
+	// claimable. See this file's counterpart crypto.go for why the view is the
+	// whole integration, and crypto.SourceSession for what it changes about the
+	// session it wraps.
+	//
+	// Ordering matters: keys are minted before discovery only so that a KEK that
+	// cannot be resolved fails before we touch either endpoint's listing.
+	var (
+		keys      *crypto.Run
+		envelope  []byte
+		srcView   = src
+		encrypted = jobSpec.EncryptionEnabled()
+	)
+	if encrypted {
+		var err error
+		keys, envelope, err = planKeys(ctx, jobSpec, runID)
+		if err != nil {
+			return PlanResult{}, err
+		}
+		if err := checkTransportEncryptable(jobSpec.Transport); err != nil {
+			return PlanResult{}, err
+		}
+		srcView, err = encryptedSource(src, keys)
+		if err != nil {
+			return PlanResult{}, err
+		}
+	}
+
+	srcObjs, err := discoverAll(ctx, srcView)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -127,7 +158,7 @@ func (e *Engine) planWithSessions(
 		return PlanResult{}, err
 	}
 
-	items, fileProfile, err := diff(jobSpec, srcObjs, dstObjs)
+	items, fileProfile, err := diff(jobSpec, srcObjs, dstObjs, encrypted)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -139,6 +170,7 @@ func (e *Engine) planWithSessions(
 		Src:         srcCaps,
 		Dst:         dstCaps,
 		Continuous:  jobSpec.Mode == movexatypes.ModeContinuous,
+		Encrypt:     encrypted,
 		Net:         networkProfile(srcCaps, dstCaps),
 		Files:       fileProfile,
 	}
@@ -146,12 +178,20 @@ func (e *Engine) planWithSessions(
 	if err != nil {
 		return PlanResult{}, err
 	}
+	// The selector honors Profile.Encrypt (see internal/selector), but an
+	// explicitly pinned transport never reaches Select, so the check has to be
+	// here as well rather than only above where it can short-circuit early.
+	if encrypted {
+		if err := checkTransportEncryptable(chosen.Name()); err != nil {
+			return PlanResult{}, err
+		}
+	}
 
 	if _, err := e.Store.BulkInsertPlanItems(ctx, e.Scope, runID, items); err != nil {
 		return PlanResult{}, fmt.Errorf("engine: persist plan items: %w", err)
 	}
 
-	var totalBytes int64
+	var totalBytes, wireBytes int64
 	var seeds []store.TransferItemSeed
 	for _, it := range items {
 		if it.Op != movexatypes.OpCreate && it.Op != movexatypes.OpUpdate {
@@ -160,11 +200,42 @@ func (e *Engine) planWithSessions(
 		totalBytes += it.Bytes
 		mode := itemModeFor(chosen.Name(), profile, it.Bytes)
 		var chunkSize int64
-		if mode == movexatypes.ItemChunked {
+		switch mode {
+		case movexatypes.ItemChunked:
 			chunkSize = chunkSizeFor(it.Bytes)
+		case movexatypes.ItemMultipart:
+			// Left zero: transports/multipart picks its own part size and
+			// clamps it to S3's 5 MiB minimum. Encryption cannot leave it zero
+			// (see below), because that clamp produces part boundaries which are
+			// not crypto-frame boundaries.
+			chunkSize = 0
 		}
+
+		// itemSize/wireSize are what transfer_items.size and the run's progress
+		// total must hold: ciphertext on an encrypted run, since that is the
+		// number of bytes that actually land at the destination and therefore the
+		// number Verify's L0 size check compares against. it.Bytes stays
+		// plaintext for the human-facing Plan.
+		itemSize, wireSize := it.Bytes, it.Bytes
+		if encrypted {
+			plainChunk := chunkSize
+			if mode == movexatypes.ItemMultipart {
+				// chunkSize was left zero above because the multipart transport
+				// derives its own part size; encryption has to pick one, since a
+				// transport-chosen size (clamped to S3's 5 MiB minimum) would not
+				// be a whole number of crypto frames and the part boundaries would
+				// fall inside authenticated frames. chunkSizeFor's 8 MiB floor is
+				// already above that 5 MiB minimum, so the ciphertext chunk clears
+				// it without the transport's clamp ever firing.
+				plainChunk = chunkSizeFor(it.Bytes)
+			}
+			itemSize, chunkSize = encryptedChunking(it.Bytes, plainChunk)
+			wireSize = itemSize
+		}
+		wireBytes += wireSize
+
 		seeds = append(seeds, store.TransferItemSeed{
-			SrcKey: it.Key, DstKey: it.Key, Size: it.Bytes, Mode: mode, ChunkSize: chunkSize,
+			SrcKey: it.Key, DstKey: it.Key, Size: itemSize, Mode: mode, ChunkSize: chunkSize,
 		})
 	}
 	if len(seeds) > 0 {
@@ -177,13 +248,21 @@ func (e *Engine) planWithSessions(
 	if err != nil {
 		return PlanResult{}, fmt.Errorf("engine: marshal decision: %w", err)
 	}
-	if _, err := e.Store.SetRunPlanned(ctx, e.Scope, runID, chosen.Name(), decisionJSON, totalBytes, int32(len(seeds))); err != nil {
+	// runs.total_bytes is wireBytes, not totalBytes, and has to be: Transfer
+	// accumulates bytes_done from transfer_items.size, so mixing a plaintext total
+	// with a ciphertext done-count would have `movexa status` report a transfer
+	// running past 100% of itself on every encrypted run.
+	if _, err := e.Store.SetRunPlanned(ctx, e.Scope, runID, chosen.Name(), decisionJSON, wireBytes, int32(len(seeds)), envelope); err != nil {
 		return PlanResult{}, fmt.Errorf("engine: set run planned: %w", err)
 	}
 
 	plan := movexatypes.Plan{
 		RunID: runID, Transport: chosen.Name(), Reason: decision.Reason,
-		Items: items, TotalBytes: totalBytes, Counts: countOps(items),
+		Items: items, TotalBytes: totalBytes, WireBytes: wireBytes, Counts: countOps(items),
+		Encrypted: encrypted,
+	}
+	if keys != nil {
+		plan.Cipher = string(keys.Cipher)
 	}
 	return PlanResult{Plan: plan, Src: src, Dst: dst}, nil
 }
@@ -196,7 +275,24 @@ func (e *Engine) planWithSessions(
 // falls back to the same size/mtime comparison as oneshot when neither
 // connector implements connector.Verifier for a cheap content checksum —
 // see docs/DEFERRED.md.
-func diff(jobSpec movexatypes.JobSpec, srcObjs, dstObjs map[string]connector.Object) ([]movexatypes.PlanItem, transport.FileProfile, error) {
+//
+// encrypted says srcObjs came from a crypto.SourceSession, so its
+// connector.Object.Size values are *ciphertext* sizes. Two consequences, and
+// they point in opposite directions, which is why both are spelled out:
+//
+//   - The size COMPARISON stays raw (source size vs destination size, whatever
+//     unit each is in), because on an encrypted run the destination is holding
+//     ciphertext too. Converting the source to plaintext and comparing that
+//     against the destination would flag every correctly-copied file as
+//     "size-diff" forever, so an encrypted job would never converge. A leftover
+//     plaintext file from before encryption was enabled has a different size
+//     than the ciphertext the run wants, so it is correctly re-copied.
+//   - What gets REPORTED (PlanItem.Bytes, filters, run totals) is the
+//     PLAINTEXT size, because that is the size of the operator's file. Framing
+//     overhead is Movexa's business, not something `movexa plan` should quote
+//     as if the user's file had grown. PlanItem.Src keeps the ciphertext object,
+//     which is what Transfer later moves.
+func diff(jobSpec movexatypes.JobSpec, srcObjs, dstObjs map[string]connector.Object, encrypted bool) ([]movexatypes.PlanItem, transport.FileProfile, error) {
 	keys := make([]string, 0, len(srcObjs))
 	for k := range srcObjs {
 		keys = append(keys, k)
@@ -211,23 +307,33 @@ func diff(jobSpec movexatypes.JobSpec, srcObjs, dstObjs map[string]connector.Obj
 		if srcObj.Kind == connector.KindDir {
 			continue
 		}
-		if !passesFilters(jobSpec.Filters, key, srcObj.Size) {
+		// plainSize is the size of the operator's file, which is what filters and
+		// every byte count downstream mean. Unencrypted, it is srcObj.Size.
+		plainSize := srcObj.Size
+		if encrypted {
+			n, err := crypto.PlaintextSize(srcObj.Size)
+			if err != nil {
+				return nil, transport.FileProfile{}, fmt.Errorf("engine: %s: ciphertext size %d: %w", key, srcObj.Size, err)
+			}
+			plainSize = n
+		}
+		if !passesFilters(jobSpec.Filters, key, plainSize) {
 			continue
 		}
 
 		dstObj, exists := dstObjs[key]
 		switch {
 		case !exists:
-			items = append(items, movexatypes.PlanItem{Key: key, Op: movexatypes.OpCreate, Reason: "new", Src: srcObj, Bytes: srcObj.Size})
-			sizes = append(sizes, srcObj.Size)
+			items = append(items, movexatypes.PlanItem{Key: key, Op: movexatypes.OpCreate, Reason: "new", Src: srcObj, Bytes: plainSize})
+			sizes = append(sizes, plainSize)
 		case srcObj.Size != dstObj.Size:
 			d := dstObj
-			items = append(items, movexatypes.PlanItem{Key: key, Op: movexatypes.OpUpdate, Reason: "size-diff", Src: srcObj, Dst: &d, Bytes: srcObj.Size})
-			sizes = append(sizes, srcObj.Size)
+			items = append(items, movexatypes.PlanItem{Key: key, Op: movexatypes.OpUpdate, Reason: "size-diff", Src: srcObj, Dst: &d, Bytes: plainSize})
+			sizes = append(sizes, plainSize)
 		case srcObj.ModTime.After(dstObj.ModTime):
 			d := dstObj
-			items = append(items, movexatypes.PlanItem{Key: key, Op: movexatypes.OpUpdate, Reason: "mtime-newer", Src: srcObj, Dst: &d, Bytes: srcObj.Size})
-			sizes = append(sizes, srcObj.Size)
+			items = append(items, movexatypes.PlanItem{Key: key, Op: movexatypes.OpUpdate, Reason: "mtime-newer", Src: srcObj, Dst: &d, Bytes: plainSize})
+			sizes = append(sizes, plainSize)
 		default:
 			d := dstObj
 			items = append(items, movexatypes.PlanItem{Key: key, Op: movexatypes.OpSkip, Reason: "identical", Src: srcObj, Dst: &d, Bytes: 0})

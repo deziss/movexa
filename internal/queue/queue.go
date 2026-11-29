@@ -1,17 +1,14 @@
 // Package queue wraps internal/store's claim/lease queries behind a small
-// interface, so a future Temporal-backed implementation (see docs/DEFERRED.md's
-// "Temporal-backed job queue" row: "Queue interface exists; only
-// implementation is Postgres SKIP LOCKED") is a drop-in swap for
-// internal/worker, not a rewrite. PostgresQueue is Phase 1's only
-// implementation.
+// interface so that the queue backend is a swappable choice for
+// internal/worker rather than a coupling to Postgres. See docs/DEFERRED.md's
+// "Temporal-backed job queue" row for why Postgres SKIP LOCKED is the only
+// implementation, and ADR-0002 for why the lease renewal's false return is a
+// fencing signal callers must obey.
 package queue
 
 import (
 	"context"
 	"errors"
-
-	"os"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -57,34 +54,6 @@ type PostgresQueue struct {
 // New constructs a PostgresQueue over an already-open Store.
 func New(s *store.Store) *PostgresQueue {
 	return &PostgresQueue{Store: s}
-}
-
-// NewFromEnv constructs a Queue instance, automatically wrapping PostgresQueue
-// with a TemporalQueue if MOVEXA_TEMPORAL_ENDPOINT or TEMPORAL_ENDPOINT is set.
-func NewFromEnv(s *store.Store) Queue {
-	pgQ := New(s)
-	endpoint := os.Getenv("MOVEXA_TEMPORAL_ENDPOINT")
-	if endpoint == "" {
-		endpoint = os.Getenv("TEMPORAL_ENDPOINT")
-	}
-	if endpoint == "" {
-		return pgQ
-	}
-	namespace := os.Getenv("MOVEXA_TEMPORAL_NAMESPACE")
-	if namespace == "" {
-		namespace = "default"
-	}
-	taskQueue := os.Getenv("MOVEXA_TEMPORAL_TASK_QUEUE")
-	if taskQueue == "" {
-		taskQueue = "movexa-task-queue"
-	}
-
-	return NewTemporalQueue(TemporalConfig{
-		Endpoint:    endpoint,
-		Namespace:   namespace,
-		TaskQueue:   taskQueue,
-		PollTimeout: 5 * time.Second,
-	}, pgQ)
 }
 
 // Claim implements Queue by delegating to Store.ClaimRun and translating its

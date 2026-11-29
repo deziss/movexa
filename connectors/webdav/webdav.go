@@ -49,10 +49,11 @@ import (
 
 	"github.com/studio-b12/gowebdav"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
-const secretRefEnvPrefix = "env:"
+const secretRefEnvPrefix = secret.SchemeEnv
 
 const (
 	envUser     = "MOVEXA_WEBDAV_USER"
@@ -133,20 +134,14 @@ func resolvePassword(ep connector.Endpoint) (string, error) {
 	return "", nil // Basic auth against an anonymous-write WebDAV share is legitimate; don't force a password.
 }
 
+// resolveSecretRef resolves one Endpoint.Secret reference by delegating to
+// internal/secret, the single owner of the reference grammar (env: / file: /
+// vault:). A per-call Resolver rather than a package-wide singleton is
+// deliberate: it caches nothing, so each Open sees the environment exactly as
+// it is now, which is the behaviour the pre-delegation version had and what the
+// env-var-driven tests here depend on.
 func resolveSecretRef(ref connector.SecretRef) (string, error) {
-	s := string(ref)
-	if !strings.HasPrefix(s, secretRefEnvPrefix) {
-		return "", fmt.Errorf("unsupported secret reference %q (only %q is supported in Phase 1)", s, secretRefEnvPrefix+"VARNAME")
-	}
-	varName := strings.TrimPrefix(s, secretRefEnvPrefix)
-	if varName == "" {
-		return "", fmt.Errorf("secret reference %q names no env var", s)
-	}
-	v, ok := os.LookupEnv(varName)
-	if !ok || v == "" {
-		return "", fmt.Errorf("env var %s (from secret reference) is not set", varName)
-	}
-	return v, nil
+	return secret.NewResolver().ResolveRef(context.Background(), ref)
 }
 
 func firstNonEmpty(vals ...string) string {

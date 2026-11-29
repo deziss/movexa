@@ -11,8 +11,20 @@ type Profile struct {
 	SameBackend bool // source and destination are the same connector scheme + comparable enough for a server-side copy.
 	Src, Dst    connector.Caps
 	Continuous  bool // the job's sync mode is "continuous" (live/ongoing), not a one-shot/mirror/incremental run.
-	Net         NetworkProfile
-	Files       FileProfile
+	// Encrypt is true when the job requires client-side encryption
+	// (JobSpec.EncryptionEnabled). It is a plain bool rather than an
+	// encryption spec because this package may not import internal/crypto (see
+	// docs/ARCHITECTURE.md's ownership rules) and because a transport selector
+	// only needs the one bit: whether Movexa must be in the byte path.
+	//
+	// It matters because transports that move bytes WITHOUT reading them
+	// (servercopy, and rsync if pinned) have nothing to encrypt -- they would
+	// deliver plaintext to a destination the operator asked to hold ciphertext.
+	// internal/engine/plan.go refuses such a pin; this field is what stops the
+	// AUTOMATIC choice from being wrong, which would otherwise be silent.
+	Encrypt bool
+	Net     NetworkProfile
+	Files   FileProfile
 }
 
 // NetClass is a coarse network-distance classification.

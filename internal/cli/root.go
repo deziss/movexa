@@ -5,16 +5,15 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
+	"github.com/spf13/pflag"
 
+	"github.com/deziss/movexa/internal/config"
 	"github.com/deziss/movexa/internal/store"
 
 	// Blank-imported so every registered connector and transport is
@@ -33,7 +32,9 @@ var (
 	date    = "unknown"
 )
 
-// Globals holds flags/config shared across every subcommand.
+// Globals holds flags/config shared across every subcommand. Populated by
+// bindConfig from internal/config, which owns the precedence rules; the fields
+// are plain strings so subcommand files keep reading them directly.
 type Globals struct {
 	ConfigPath    string
 	DBURL         string
@@ -42,6 +43,11 @@ type Globals struct {
 	WebhookSecret string
 	LogLevel      string
 	Output        string // "table" | "json"
+
+	// Cfg is the fully resolved configuration (flags > MOVEXA_* env > file >
+	// defaults) behind the fields above, so a command that needs a setting this
+	// struct hasn't adopted yet can read it without re-implementing precedence.
+	Cfg *config.Config
 
 	// Tenant is the tenant every store call this invocation makes is scoped
 	// to, by name or by id — see resolveTenantScope. Empty means the
@@ -54,7 +60,6 @@ type Globals struct {
 // Execute()'s os.Exit behavior.
 func NewRootCmd() *cobra.Command {
 	g := &Globals{}
-	v := viper.New()
 
 	root := &cobra.Command{
 		Use:           "movexa",
@@ -63,7 +68,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: false,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return bindConfig(cmd, v, g)
+			return bindConfig(cmd, g)
 		},
 	}
 
@@ -102,58 +107,42 @@ func NewRootCmd() *cobra.Command {
 	return root
 }
 
-// bindConfig wires viper's precedence: flags > MOVEXA_* env > config file > defaults.
-// Flags win because cobra/pflag values are read directly by each command; viper
-// is consulted only for values a flag didn't set (see Globals.resolve in each
-// subcommand file), so binding order here just needs env+file+defaults right.
-func bindConfig(cmd *cobra.Command, v *viper.Viper, g *Globals) error {
-	v.SetEnvPrefix("MOVEXA")
-	v.AutomaticEnv()
+// bindConfig resolves the configuration layer (internal/config owns the
+// precedence rules: flags > MOVEXA_* env > config file > defaults) and copies
+// the result into the flags cobra already parsed, skipping any flag the user
+// actually set so an explicit flag always wins.
+//
+// The split is deliberate: cobra owns flag parsing, so viper must not shadow it
+// with its own "flag or env" binding; a command reads g.DBURL and never
+// consults viper directly.
+func bindConfig(cmd *cobra.Command, g *Globals) error {
+	cfg, err := config.Load(config.Options{Path: g.ConfigPath})
+	if err != nil {
+		return err
+	}
+	g.Cfg = cfg
 
-	if g.ConfigPath == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			v.AddConfigPath(home + "/.config/movexa")
-		}
-		v.SetConfigName("config")
-		v.SetConfigType("yaml")
-	} else {
-		v.SetConfigFile(g.ConfigPath)
-	}
-	if err := v.ReadInConfig(); err != nil {
-		var notFound viper.ConfigFileNotFoundError
-		if !errors.As(err, &notFound) {
-			return fmt.Errorf("reading config: %w", err)
-		}
-	}
-
-	if !cmd.Flags().Changed("db-url") {
-		if u := v.GetString("db_url"); u != "" {
-			g.DBURL = u
-		}
-	}
-	if !cmd.Flags().Changed("nats-url") {
-		if u := v.GetString("nats_url"); u != "" {
-			g.NATSURL = u
-		}
-	}
-	if !cmd.Flags().Changed("webhook-url") {
-		if u := v.GetString("webhook_url"); u != "" {
-			g.WebhookURL = u
-		}
-	}
-	if !cmd.Flags().Changed("webhook-secret") {
-		if s := v.GetString("webhook_secret"); s != "" {
-			g.WebhookSecret = s
-		}
-	}
-	// MOVEXA_TENANT (viper's AutomaticEnv with the MOVEXA prefix) and the
-	// config file's `tenant:` key, both losing to an explicit --tenant.
-	if !cmd.Flags().Changed("tenant") {
-		if t := v.GetString("tenant"); t != "" {
-			g.Tenant = t
-		}
-	}
+	f := cmd.Flags()
+	copyIfUnset(f, "db-url", &g.DBURL, cfg.DBURL)
+	copyIfUnset(f, "nats-url", &g.NATSURL, cfg.NATSURL)
+	copyIfUnset(f, "webhook-url", &g.WebhookURL, cfg.WebhookURL)
+	copyIfUnset(f, "webhook-secret", &g.WebhookSecret, cfg.WebhookSecret)
+	copyIfUnset(f, "log-level", &g.LogLevel, cfg.LogLevel)
+	copyIfUnset(f, "output", &g.Output, cfg.Output)
+	// MOVEXA_TENANT and the config file's `tenant:` key, both losing to an
+	// explicit --tenant.
+	copyIfUnset(f, "tenant", &g.Tenant, cfg.Tenant)
 	return nil
+}
+
+// copyIfUnset writes val into *dst unless the user named the flag on the
+// command line, or val is empty (an empty value from the layer below must never
+// erase a flag's own default).
+func copyIfUnset(f *pflag.FlagSet, name string, dst *string, val string) {
+	if val == "" || f.Changed(name) {
+		return
+	}
+	*dst = val
 }
 
 func newVersionCmd() *cobra.Command {
@@ -177,11 +166,13 @@ func ctxFor(cmd *cobra.Command) context.Context {
 	return context.Background()
 }
 
-// defaultDBURL matches .env.example's standalone/local_stack default — used
-// only when neither --db-url nor MOVEXA_DB_URL nor the config file set one,
-// so `movexa plan` works out of the box against a default-configured local
-// Postgres without forcing every invocation to repeat the connection string.
-const defaultDBURL = "postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable"
+// defaultDBURL is the fallback used only when neither --db-url, MOVEXA_DB_URL
+// nor the config file set one, so `movexa plan` works out of the box against a
+// default-configured local Postgres without forcing every invocation to repeat
+// the connection string. config.DefaultDBURL is the single definition; bindConfig
+// normally already resolved g.DBURL to it, and this covers commands run without
+// the root's PersistentPreRunE (i.e. constructed directly in tests).
+const defaultDBURL = config.DefaultDBURL
 
 // openStore is the one place every subcommand needing Postgres goes through.
 // It returns the resolved tenant Scope alongside the Store so that no

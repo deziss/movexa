@@ -24,6 +24,7 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -102,10 +103,12 @@ func buildDSN(ep connector.Endpoint) string {
 		}
 	}
 
+	// Best-effort by existing contract: an unresolvable reference leaves the
+	// password already embedded in the DSN in place rather than failing.
+	// Delegating to internal/secret is what adds the file: and vault: schemes.
 	if ep.Secret != "" {
-		resolvedSecret := os.Getenv(strings.TrimPrefix(string(ep.Secret), "env:"))
-		if resolvedSecret != "" {
-			pass = resolvedSecret
+		if resolved, rerr := secret.NewResolver().ResolveRef(context.Background(), ep.Secret); rerr == nil && resolved != "" {
+			pass = resolved
 		}
 	}
 

@@ -59,6 +59,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -191,8 +192,15 @@ func buildURI(ep connector.Endpoint) (string, error) {
 
 // resolveSecret dereferences an "env:VAR" SecretRef. Only the value is ever
 // used, never logged — see AGENTS.md on secrets being references.
+// resolveSecret dereferences one SecretRef through internal/secret (env: /
+// file: / vault:), returning "" when it does not resolve - the caller treats an
+// empty result as "no password supplied via the reference" and keeps whatever
+// credential the URI carried. Only the value is ever used, never logged: see
+// AGENTS.md on secrets being references.
 func resolveSecret(ref connector.SecretRef) string {
-	return os.Getenv(strings.TrimPrefix(string(ref), "env:"))
+	//nolint:contextcheck // a connector's credential lookup is not request-scoped work.
+	v, _ := secret.NewResolver().ResolveRef(context.Background(), ref)
+	return v
 }
 
 // stagedDump is a point-in-time local copy of one collection's BSON stream,

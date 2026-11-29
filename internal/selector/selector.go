@@ -36,7 +36,7 @@ func Select(p transport.Profile) (transport.Transport, transport.Decision) {
 		}
 	}
 
-	if p.SameBackend && p.Src.ServerCopy && p.Dst.ServerCopy {
+	if p.SameBackend && p.Src.ServerCopy && p.Dst.ServerCopy && !p.Encrypt {
 		// Generic on purpose (not S3-specific): this is what covers a
 		// same-bucket/same-account s3://->s3:// copy once the s3 connector
 		// reports ServerCopy:true, exactly the same way it already covers a
@@ -46,6 +46,13 @@ func Select(p transport.Profile) (transport.Transport, transport.Decision) {
 		// CopyFrom is the actual safety net; an incompatible cross-account
 		// CopyObject call just fails there and surfaces as a normal transfer
 		// error, same as connectors/local's cross-device reflink fallback.
+		//
+		// The !p.Encrypt guard is load-bearing for correctness, not preference:
+		// servercopy never brings bytes through Movexa, so there is no point at
+		// which a data key could be applied, and picking it for an encrypting job
+		// would put readable plaintext on an encrypted destination. Falling through
+		// to "stream" (or "multipart") is exactly right -- those pump
+		// task.Src.NewReader, which is where the ciphertext view attaches.
 		add("servercopy", 100, "same backend, both sides support server-side copy — no bytes traverse Movexa")
 	}
 	if p.Dst.Multipart && p.Files.LargestBytes > 5<<20 {

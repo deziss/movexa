@@ -55,6 +55,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -107,9 +108,12 @@ func (c *Connector) Open(ctx context.Context, ep connector.Endpoint) (connector.
 	}
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
+	// Best-effort by existing contract: an unresolvable reference leaves
+	// params[token_secret] in place rather than failing Open. Delegating to
+	// internal/secret is what adds the file: and vault: schemes here.
 	apiToken := ep.Params["token_secret"]
 	if ep.Secret != "" {
-		if resolved := os.Getenv(strings.TrimPrefix(string(ep.Secret), "env:")); resolved != "" {
+		if resolved, rerr := secret.NewResolver().ResolveRef(ctx, ep.Secret); rerr == nil {
 			apiToken = resolved
 		}
 	}

@@ -64,9 +64,18 @@ LIMIT sqlc.arg('row_limit');
 -- plan_items and the transport selector has decided. decision is the
 -- persisted Decision JSON (transport.Decision) — what `movexa plan --explain`
 -- prints and what the API surfaces on GET /runs/{id}.
+--
+-- key_envelope is the run's wrapped data key for client-side encryption
+-- (internal/crypto, migration 000004), NULL for an unencrypted run. It is set
+-- HERE rather than by a separate statement on purpose: a run must never be
+-- claimable by a worker before its envelope is durable, because a run whose key
+-- is lost mid-flight has already written ciphertext nobody can read. Writing it
+-- in the same UPDATE that leaves 'planning' makes "claimable" and
+-- "key recoverable" the same instant, with no window and no second transaction.
 UPDATE runs
 SET status = 'planned', transport = sqlc.narg('transport'), decision = sqlc.arg('decision'),
-    total_bytes = sqlc.arg('total_bytes'), items_total = sqlc.arg('items_total')
+    total_bytes = sqlc.arg('total_bytes'), items_total = sqlc.arg('items_total'),
+    key_envelope = sqlc.narg('key_envelope')
 WHERE runs.id = sqlc.arg('id')
   AND (sqlc.narg('tenant_id')::uuid IS NULL
        OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = runs.job_id AND j.tenant_id = sqlc.narg('tenant_id')))

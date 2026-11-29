@@ -222,6 +222,10 @@ func (s *Server) handlePlanJob(w http.ResponseWriter, r *http.Request) {
 		Counts:     planCountsViewFrom(result.Plan.Counts),
 		TotalBytes: result.Plan.TotalBytes,
 		Items:      planItemViewsFrom(result.Plan.Items),
+
+		Encrypted: result.Plan.Encrypted,
+		Cipher:    result.Plan.Cipher,
+		WireBytes: result.Plan.WireBytes,
 	})
 }
 

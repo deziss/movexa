@@ -39,10 +39,11 @@ func (e Endpoint) String() string {
 //
 // Scheme-specific host/path interpretation:
 //   - file:///abs/path        -> Host="", Path="/abs/path"
+//   - file://C:\data (Windows) -> Host="", Path="C:\data"
 //   - sftp://user@host:22/p   -> Host="user@host:22", Path="/p"
 //   - s3://bucket/prefix?..   -> Host="bucket", Path="prefix" (no leading slash), query -> Params
 func ParseURI(raw string) (Endpoint, error) {
-	u, err := url.Parse(raw)
+	u, err := url.Parse(normalizeFileURI(raw))
 	if err != nil {
 		return Endpoint{}, fmt.Errorf("connector: parse URI %q: %w", raw, err)
 	}
@@ -61,14 +62,11 @@ func ParseURI(raw string) (Endpoint, error) {
 
 	switch u.Scheme {
 	case "file":
-		// url.Parse puts everything after "file://" into Path when there's
-		// no explicit host (the common "file:///abs/path" triple-slash
-		// form); Host stays empty either way for a local connector.
-		ep.Path = u.Path
-		if u.Host != "" && u.Host != "localhost" {
-			// "file://host/path" isn't meaningful for a local connector.
-			return Endpoint{}, fmt.Errorf("%w: file:// does not support a host (%q)", ErrInvalidURI, u.Host)
+		p, err := filePath(u)
+		if err != nil {
+			return Endpoint{}, fmt.Errorf("%w: %q: %s", ErrInvalidURI, raw, err)
 		}
+		ep.Path = p
 	case "sftp":
 		ep.Host = u.Host
 		if u.User != nil {

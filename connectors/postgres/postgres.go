@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/deziss/movexa/internal/secret"
 	"github.com/deziss/movexa/pkg/connector"
 )
 
@@ -58,10 +59,12 @@ func (c *Connector) Open(ctx context.Context, ep connector.Endpoint) (connector.
 		return nil, fmt.Errorf("postgres: parse endpoint %s: %w", ep, err)
 	}
 
+	// Best-effort by existing contract: an unresolvable reference leaves the
+	// password already in the connection string in place rather than failing
+	// Open. Delegating to internal/secret is what adds file: and vault:.
 	if ep.Secret != "" {
-		resolvedSecret := os.Getenv(strings.TrimPrefix(string(ep.Secret), "env:"))
-		if resolvedSecret != "" {
-			cfg.ConnConfig.Password = resolvedSecret
+		if resolved, rerr := secret.NewResolver().ResolveRef(ctx, ep.Secret); rerr == nil && resolved != "" {
+			cfg.ConnConfig.Password = resolved
 		}
 	}
 

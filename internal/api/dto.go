@@ -85,6 +85,13 @@ type RunDTO struct {
 	LeaseExpires time.Time       `json:"lease_expires,omitempty"`
 	StartedAt    time.Time       `json:"started_at,omitempty"`
 	FinishedAt   time.Time       `json:"finished_at,omitempty"`
+
+	// Encrypted reports that this run has a persisted key envelope, i.e. that
+	// total_bytes/bytes_done are ciphertext units and the destination is not
+	// readable without the job's KEK. It is deliberately a bare bool: the
+	// envelope itself is key material and must never be serialized, and knowing
+	// which unit a run's byte counts are in is the only thing a client needs.
+	Encrypted bool `json:"encrypted,omitempty"`
 }
 
 // runDTOFrom converts a db.Run. A zero time.Time on LeaseExpires/StartedAt/
@@ -112,6 +119,8 @@ func runDTOFrom(r db.Run) RunDTO {
 		LeaseExpires: store.FromTimestamptz(r.LeaseExpires),
 		StartedAt:    store.FromTimestamptz(r.StartedAt),
 		FinishedAt:   store.FromTimestamptz(r.FinishedAt),
+		// The envelope's presence, not its contents: see RunDTO.Encrypted.
+		Encrypted: len(r.KeyEnvelope) > 0,
 	}
 }
 
@@ -191,6 +200,12 @@ func planItemViewsFrom(items []movexatypes.PlanItem) []PlanItemView {
 
 // PlanResponse is POST /jobs/{id}/plan's response body: the materialized,
 // persisted (dry-run — no bytes moved yet) plan for a freshly created run.
+//
+// Encrypted/Cipher/WireBytes are repeated here rather than left implicit,
+// because this response is what a client renders before authorizing a transfer:
+// "total_bytes" alone would hide that the destination will hold ciphertext.
+// total_bytes stays the plaintext sum (the caller's own file sizes); wire_bytes
+// is what the destination grows by. The two differ only when encrypted.
 type PlanResponse struct {
 	RunID      uuid.UUID      `json:"run_id"`
 	Transport  string         `json:"transport"`
@@ -198,6 +213,12 @@ type PlanResponse struct {
 	Counts     PlanCountsView `json:"counts"`
 	TotalBytes int64          `json:"total_bytes"`
 	Items      []PlanItemView `json:"items"`
+
+	Encrypted bool   `json:"encrypted,omitempty"`
+	Cipher    string `json:"cipher,omitempty"`
+	// Always populated (never omitempty) so a client can compute progress from
+	// wire_bytes unconditionally: unencrypted, it equals total_bytes.
+	WireBytes int64 `json:"wire_bytes"`
 }
 
 // PlanItemRowDTO is the JSON-facing shape of a db.PlanItem (GET

@@ -58,8 +58,13 @@ type Options struct {
 	Dedup       bool   `yaml:"dedup,omitempty" json:"dedup,omitempty"`
 	Retries     int    `yaml:"retries,omitempty" json:"retries,omitempty"`
 	BWLimit     string `yaml:"bw_limit,omitempty" json:"bw_limit,omitempty"` // e.g. "100MiB/s".
-	Encrypt     bool   `yaml:"encrypt,omitempty" json:"encrypt,omitempty"`   // see docs/DEFERRED.md — stubbed, not wired in Phase 1.
-	Atomic      bool   `yaml:"atomic,omitempty" json:"atomic,omitempty"`     // roll back fully on fatal failure.
+
+	// Encrypt is the shorthand for `encryption: {enabled: true}`. Use the
+	// Encryption block to also name a cipher or the KEK reference. Read
+	// JobSpec.EncryptionEnabled rather than this field.
+	Encrypt bool `yaml:"encrypt,omitempty" json:"encrypt,omitempty"`
+
+	Atomic bool `yaml:"atomic,omitempty" json:"atomic,omitempty"` // roll back fully on fatal failure.
 }
 
 // Filters narrows what Discover/Plan considers.
@@ -85,6 +90,19 @@ type JobSpec struct {
 	Options   Options      `yaml:"options,omitempty" json:"options,omitempty"`
 	Filters   Filters      `yaml:"filters,omitempty" json:"filters,omitempty"`
 	Schedule  string       `yaml:"schedule,omitempty" json:"schedule,omitempty"` // cron expression, "@continuous", or "" for one-shot.
+
+	// Encryption configures client-side envelope encryption. The shorthand
+	// Options.Encrypt turns it on with defaults; when both are set,
+	// Encryption's fields win and Options.Encrypt need not be repeated.
+	Encryption EncryptionSpec `yaml:"encryption,omitempty" json:"encryption,omitempty"`
+}
+
+// EncryptionEnabled reports whether this job must encrypt what it copies,
+// either via the Options.Encrypt shorthand or the full Encryption block.
+// Everything that branches on encryption calls this instead of reading either
+// field, so the two spellings cannot drift apart.
+func (s JobSpec) EncryptionEnabled() bool {
+	return s.Options.Encrypt || s.Encryption.Enabled
 }
 
 // Op is what Plan decided to do with one item.
@@ -141,6 +159,19 @@ type Plan struct {
 	Items      []PlanItem
 	TotalBytes int64
 	Counts     PlanCounts
+
+	// WireBytes is TotalBytes as it will exist at the destination. Equal to it
+	// unless Encrypted, in which case it is larger by the framing overhead
+	// (~0.003%). Anything that reports progress against the destination — the
+	// run's total_bytes, byte-based ETA — must use this, not TotalBytes, or an
+	// encrypted run appears to finish at more than 100%.
+	WireBytes int64
+	// Encrypted says this run is client-side encrypted, so every size at the
+	// destination is ciphertext and the plaintext is only recoverable with the
+	// job's KEK. Cipher names the algorithm; it is informational — the
+	// authoritative cipher for a run is the one inside its persisted key envelope.
+	Encrypted bool
+	Cipher    string
 }
 
 // ItemMode is how one item is being moved.
