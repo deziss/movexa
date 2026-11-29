@@ -147,7 +147,7 @@ Full flag reference: `movexa <command> --help`.
 
 ## Repository layout
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module map and ownership rules. Short version: `pkg/` is the frozen, dependency-free contract third parties import; `internal/engine` owns the six-stage pipeline; `connectors/*` and `transports/*` are independent, registry-wired packages.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module map and ownership rules. Short version: `pkg/` is the frozen, dependency-free contract third parties import; `internal/engine` owns the five-stage pipeline (Discover → Plan → Transfer → Verify → Resume); `connectors/*` and `transports/*` are independent, registry-wired packages.
 
 ## Contributing / development
 
