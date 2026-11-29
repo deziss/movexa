@@ -1148,8 +1148,23 @@ components:
       properties:
         concurrency: { type: integer, minimum: 0 }
         part_size: { type: string, examples: ["16MiB"] }
-        compression: { type: string, enum: [auto, none, gzip, zstd] }
-        dedup: { type: boolean }
+        compression:
+          type: string
+          enum: [none]
+          description: |
+            Only `none` (or omitted) is accepted. gzip/zstd/auto are parsed
+            but NOT implemented — the transfer path compresses nothing, so
+            `POST /jobs` refuses them with 400 rather than silently ignoring
+            them and letting the operator believe the destination was
+            compressed. See docs/DEFERRED.md.
+        dedup:
+          type: boolean
+          description: |
+            Only `false` (or omitted) is accepted. `true` is rejected with 400:
+            content-defined block dedup (`internal/dedup` FastCDC + BLAKE3,
+            `blocks` index) exists but nothing in the transfer path calls it,
+            and it is fundamentally incompatible with encryption (blocks are
+            keyed by plaintext content hash). See docs/DEFERRED.md's dedup row.
         retries: { type: integer, minimum: 0 }
         bw_limit: { type: string, examples: ["100MiB/s"] }
         encrypt:
@@ -1158,7 +1173,14 @@ components:
             Shorthand for `encryption.enabled`. When both are set the
             `encryption` block's fields win and this need not be repeated, so
             the two spellings cannot drift apart.
-        atomic: { type: boolean, description: Roll the whole run back on fatal failure. }
+        atomic:
+          type: boolean
+          description: |
+            Only `false` (or omitted) is accepted. `true` is rejected with 400:
+            each item's commit is atomic (S3 CompleteMultipartUpload, local
+            rename), but whole-job rollback on a fatal failure is not
+            implemented — a failed run leaves its partially-written destination
+            in place, and nothing undoes it.
       additionalProperties: false
 
     Filters:

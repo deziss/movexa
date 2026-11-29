@@ -17,7 +17,6 @@ flowchart LR
     subgraph Engine["Engine — one Run per execution"]
         direction LR
         D[Discover] --> P[Plan] --> T[Transfer] --> V[Verify]
-        V -.fatal / --atomic.-> R[Rollback]
         T -.crash.-> RS[Resume]
         RS --> T
     end
@@ -107,7 +106,7 @@ What that means operationally:
 | `movexa verify <run-id>` | `--level L0..L3 --algo blake3\|sha256 --repair` |
 | `movexa status [run-id]` | Live SSE progress table. |
 | `movexa ls <uri>` / `cp <src> <dst>` | Ad-hoc listing / one-off copy. |
-| `movexa cancel <run-id>` | Cooperative cancel, rollback if `--atomic`. |
+| `movexa cancel <run-id>` | Cooperative cancel (marks the run cancelled; already-committed items stay — there is no rollback). |
 | `movexa connectors` / `transports` | Capability matrices. |
 | `movexa connectors config add/list/get/rm` | Manage named, reusable connector configs (the `connector_config` table) — required for `drive://`/`dropbox://`/`onedrive://`, optional elsewhere. |
 | `movexa auth <provider> <config-name>` | Authorize an OAuth-based cloud connector by shelling out to the real `rclone authorize`; saves the resulting token into that connector config. |

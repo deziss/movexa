@@ -12,7 +12,7 @@ movexa/
 │   └── movexatypes/       JobSpec, Plan, PlanItem, TransferItem, Checkpoint, VerifyResult
 ├── internal/
 │   ├── cli/               cobra command tree
-│   ├── engine/             ★ the six-stage pipeline (discover/plan/transfer/verify/resume/rollback)
+│   ├── engine/             ★ the five-stage pipeline (discover/plan/transfer/verify/resume) — rollback is not implemented
 │   ├── selector/          Select(Profile) -> (Transport, Reason) — scored, deterministic
 │   ├── connreg/           blank-imports every connector + transport (populates the registries)
 │   ├── store/             Postgres/sqlc — job queue AND resume state, one transactional store
@@ -21,7 +21,7 @@ movexa/
 │   ├── config/ spec/ secret/ crypto/ dedup/ observ/
 ├── connectors/{local,sftp,s3}/    each Register()s in init()
 ├── transports/{stream,multipart,servercopy,rsync,croc}/
-├── web/                   Next.js dashboard (stub)
+├── web/                   Next.js dashboard
 └── deploy/ docs/ test/
 ```
 
@@ -34,10 +34,11 @@ This is what makes the eventual out-of-process plugin model (Phase 2+, `hashicor
 ```mermaid
 flowchart LR
     D[Discover] --> P[Plan] --> T[Transfer] --> V[Verify]
-    V -.fatal & --atomic.-> R[Rollback]
     T -.crash.-> RS[Resume] --> T
-    Store[(Postgres)] <-.every stage transition is a row write.-> D & P & T & V & RS & R
+    Store[(Postgres)] <-.every stage transition is a row write.-> D & P & T & V & RS
 ```
+
+No `Verify → Rollback` edge: whole-job rollback is not implemented (`--atomic` errors, `options.atomic` is refused), so a failed run's already-committed items stay at the destination. See [docs/ENGINE.md](ENGINE.md#stages).
 
 One execution of the pipeline is a **Run**. See [docs/ENGINE.md](ENGINE.md) for the stage-by-stage design and the resume/verify correctness argument — that document is the one to read before touching `internal/engine`.
 

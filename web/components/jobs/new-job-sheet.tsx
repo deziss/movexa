@@ -58,12 +58,10 @@ const VERIFY_OPTIONS: { value: VerifyMode; label: string }[] = [
   { value: "deep", label: "Deep (+ perms/xattr/ACL)" },
 ];
 
-const COMPRESSION_OPTIONS = [
-  { value: "none", label: "None" },
-  { value: "auto", label: "Auto" },
-  { value: "gzip", label: "gzip" },
-  { value: "zstd", label: "zstd" },
-];
+// Only "none" — the transfer path compresses nothing, and the API rejects
+// gzip/zstd/auto rather than silently ignoring them (internal/spec
+// unwiredOptions). Offering the others here would only produce a 400.
+const COMPRESSION_OPTIONS = [{ value: "none", label: "None (compression is not implemented)" }];
 
 const SCHEDULE_PRESETS: { value: string; label: string; cron: string }[] = [
   { value: "manual", label: "Manual (no schedule)", cron: "" },
@@ -549,25 +547,23 @@ export function NewJobSheet({
               <div className="flex items-center gap-2">
                 <Checkbox
                   id="job-dedup"
-                  checked={spec.options?.dedup ?? false}
-                  onCheckedChange={(checked) =>
-                    setSpec((s) => ({ ...s, options: { ...s.options, dedup: checked === true } }))
-                  }
+                  checked={false}
+                  disabled
+                  title="Not implemented: the API refuses dedup=true rather than silently ignoring it"
                 />
-                <Label htmlFor="job-dedup" className="font-normal">
-                  Dedup (local destination only)
+                <Label htmlFor="job-dedup" className="font-normal text-muted-foreground">
+                  Dedup — not implemented (the job would be rejected, not silently un-deduped)
                 </Label>
               </div>
               <div className="flex items-center gap-2">
                 <Checkbox
                   id="job-atomic"
-                  checked={spec.options?.atomic ?? false}
-                  onCheckedChange={(checked) =>
-                    setSpec((s) => ({ ...s, options: { ...s.options, atomic: checked === true } }))
-                  }
+                  checked={false}
+                  disabled
+                  title="Not implemented: per-item commits are atomic, whole-job rollback is not. The API refuses atomic=true."
                 />
-                <Label htmlFor="job-atomic" className="font-normal">
-                  Atomic (roll back fully on fatal failure)
+                <Label htmlFor="job-atomic" className="font-normal text-muted-foreground">
+                  Atomic — not implemented (a failed run leaves a partial destination; nothing undoes it)
                 </Label>
               </div>
             </TabsContent>

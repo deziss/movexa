@@ -4,7 +4,7 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 
 ## Phase 1 — Core engine + 3 connectors (this build)
 
-- [x] Engine: Discover → Plan → Transfer → Verify → Resume → Rollback
+- [x] Engine: Discover → Plan → Transfer → Verify → Resume. (Rollback was listed here as a sixth stage and does not exist — see "Corrected claims".)
 - [x] Postgres-backed job/run/checkpoint state (`FOR UPDATE SKIP LOCKED` queue)
 - [x] Chunked parallel transfer with adaptive chunk sizing + BLAKE3 Merkle verify
 - [x] Crash-safe resume (destination-authoritative reconciliation)
@@ -69,14 +69,16 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 ## Longer-term / exploratory
 
 - AI migration advisor (transport/chunk-size/parallelism recommendation) — the scored transport selector already persists its decision + reason, giving this a data source from day one.
-- [x] Cross-host content-addressed dedup (`internal/dedup/service.go` FastCDC stream chunking + BLAKE3 hashing against central `blocks` index)
+- [ ] Cross-host content-addressed dedup — **was checked off here; it should not have been.** `internal/dedup/service.go` (FastCDC stream chunking + BLAKE3 hashing against the central `blocks` index) is real, tested, and reachable as a library, and the `blocks` table exists — but nothing in the transfer path calls either, so `options.dedup` had no effect. It now fails validation instead of silently doing nothing (`internal/spec/unwired.go`); see `docs/DEFERRED.md`'s dedup row for why wiring it is its own pass.
 - [x] E2E client-side encryption (`internal/crypto`) — envelope encryption (random per-run DEK wrapped under a KEK secret reference, AES-256-GCM or ChaCha20-Poly1305), 1 MiB framed AEAD with a reuse-safe deterministic nonce, planned and stored in ciphertext units. Wired through Plan/Transfer/Verify/Resume/Repair; see `internal/engine/crypto.go` for the integration and its doc comment for why verification needs no key.
   - **KEK loss is permanent data loss, by design.** Movexa never sees or stores the KEK (it is a `env:`/`file:`/`vault:` reference resolved at run time), holds no copy, and has no escrow. A run whose KEK is gone cannot be decrypted by anyone. `movexa plan` and `movexa status` say a run is encrypted so the state is at least visible.
-  - Not wired: `internal/dedup` (dedup keys blocks by content hash, which is incompatible with per-run keyed ciphertext — dedup and encryption are mutually exclusive for one job today).
+  - Incompatible with `internal/dedup`: dedup keys blocks by plaintext content hash, so dedup and encryption are mutually exclusive for one job. `options.dedup` is refused today either way; whoever wires it must keep the combination refused.
 
 ### Corrected claims
 
 Three rows this file previously asserted as done were not, and were removed rather than left ambiguous. Recording them here so the corrections are not undone again:
+
+- **Rollback / `--atomic` was never implemented.** This file listed it as the engine's sixth stage, `docs/ENGINE.md` described an "inverse journal" (`AbortMultipartUpload`, delete-created-partials, `Snapshotter.Rollback`), README drew it in the pipeline diagram, and README's `cancel` row promised "rollback if `--atomic`". None of it existed: `internal/engine` has no `Rollback` method, no Abort-on-abort path, and `internal/cli/cancel.go` has no `--atomic` flag at all. The only honest artefacts were `connectors/s3`'s `AbortUpload` (used by resume to discard a reaped upload) and `connectors/local`'s staging-file cleanup. A user who set `--atomic` on `movexa run` got an explicit error ("--atomic requires internal/engine rollback, not yet implemented") — which is exactly why the surrounding docs were worse than the code: the flag failed loudly, the documentation did not. `options.atomic` is now refused at spec validation like the other unimplemented options, and the diagrams show a five-stage pipeline.
 
 - **Temporal swap-in** (`internal/queue/temporal.go`) was deleted. It was not an adapter over Temporal: it hand-rolled `net/http` POSTs to `/api/v1/namespaces/…/task-queues/…/poll` and `…/runs/…/heartbeat`, paths the Temporal Frontend does not serve (its data plane is gRPC `PollWorkflowTaskQueue`; heartbeats are reported by an SDK activity worker, not polled by a task consumer). It also decoded Temporal's response straight into `db.Run`, a Movexa row type, and silently fell back to the Postgres queue on every error — so it could not fail loudly even when pointed at a real server. Its companion `MOVEXA_TEMPORAL_*` config keys and the `docker-compose.override.yml` entry went with it; a real backend brings them back. The `Queue` interface it claimed to implement is unchanged, which is the property that made the claim plausible.
 - **`api/openapi.yaml`** was written, after this row was first filed. It is now served at `GET /api/v1/openapi.yaml` and enforced by a drift test, so this correction can no longer be undone by omission.

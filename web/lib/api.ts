@@ -109,7 +109,7 @@ export interface VerifySpec {
 export interface JobOptions {
   concurrency?: number;
   part_size?: string;
-  /** "auto" | "none" | "gzip" | "zstd" — see pkg/movexatypes.Options.Compression. */
+  /** Only "none" or omitted; gzip/zstd/auto are rejected — compression is not implemented. */
   compression?: string;
   dedup?: boolean;
   retries?: number;

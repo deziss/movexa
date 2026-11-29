@@ -1,7 +1,9 @@
-// Package engine implements the six-stage pipeline — Discover, Plan,
-// Transfer, Verify, Resume, Rollback — that is one Run. See docs/ENGINE.md
+// Package engine implements the five-stage pipeline — Discover, Plan,
+// Transfer, Verify, Resume — that is one Run. See docs/ENGINE.md
 // before changing anything here; the Resume section in particular is the
-// correctness core the whole project rests on.
+// correctness core the whole project rests on. (The design blueprint's
+// sixth stage, Rollback, is not implemented: --atomic errors and
+// options.atomic is refused at spec validation.)
 //
 // engine is the only package that touches internal/store and internal/bus
 // for transfer state — connectors and transports never see a database

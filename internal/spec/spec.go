@@ -107,6 +107,7 @@ func validate(s movexatypes.JobSpec) error {
 	if err := validateEncryption(s); err != nil {
 		errs = append(errs, err.Error())
 	}
+	errs = append(errs, unwiredOptions(s)...)
 	if s.Filters.MinSize != "" {
 		if _, err := ParseSize(s.Filters.MinSize); err != nil {
 			errs = append(errs, fmt.Sprintf("filters.min_size: %v", err))

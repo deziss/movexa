@@ -111,7 +111,7 @@ filters:
 options:
   concurrency: 8
   part_size: "16MiB"
-  compression: auto
+  compression: none
   dedup: false
   retries: 5
   bw_limit: "100MiB/s"
