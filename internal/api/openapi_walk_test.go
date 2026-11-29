@@ -46,6 +46,7 @@ func routerRegistrations(t *testing.T) []routeReg {
 	}
 
 	fset := token.NewFileSet()
+	//nolint:staticcheck // SA1019: ParseDir is deprecated in favour of go/packages, which this does not need — the drift test inspects one untagged file (router.go) for mux.HandleFunc literals, so build-tag/package resolution is beside the point and x/tools would be a dependency bought purely to satisfy a linter.
 	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
 		return !strings.HasSuffix(fi.Name(), "_test.go")
 	}, 0)

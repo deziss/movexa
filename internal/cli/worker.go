@@ -90,7 +90,13 @@ func runWorker(cmd *cobra.Command, g *Globals, concurrency int, metricsAddr stri
 // error rather than as a goroutine that logged once and died — the difference
 // between a worker whose metrics are missing and a worker that never started.
 func serveMetrics(cmd *cobra.Command, addr string, m *observ.Metrics, out io.Writer) (func(), error) {
-	ln, err := net.Listen("tcp", addr)
+	// ListenConfig rather than net.Listen so address resolution honours the
+	// command's context (a Ctrl-C during startup aborts instead of blocking on
+	// a resolver). The context covers only the listen call — the socket's
+	// lifetime is still owned explicitly by the returned shutdown function, so
+	// the normal "context done → Close" path below is unchanged.
+	lc := net.ListenConfig{}
+	ln, err := lc.Listen(cmd.Context(), "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s for metrics: %w", addr, err)
 	}

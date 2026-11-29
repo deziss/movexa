@@ -54,8 +54,6 @@ import (
 	"github.com/deziss/movexa/pkg/connector"
 )
 
-const secretRefEnvPrefix = secret.SchemeEnv
-
 const envServiceAccountCredentials = "MOVEXA_GCS_SERVICE_ACCOUNT_CREDENTIALS"
 
 // Connector is the gcs:// connector.

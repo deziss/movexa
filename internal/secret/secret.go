@@ -288,13 +288,13 @@ func resolveFile(path string) (string, error) {
 
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("%w: open %s: %v", ErrUnresolved, path, err)
+		return "", fmt.Errorf("%w: open %s: %w", ErrUnresolved, path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	b, err := io.ReadAll(io.LimitReader(f, maxSecretBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("%w: read %s: %v", ErrUnresolved, path, err)
+		return "", fmt.Errorf("%w: read %s: %w", ErrUnresolved, path, err)
 	}
 	if len(b) > maxSecretBytes {
 		return "", fmt.Errorf("%w: %s is larger than the %d byte secret limit", ErrUnresolved, path, maxSecretBytes)

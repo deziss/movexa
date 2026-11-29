@@ -73,9 +73,9 @@ func ItemContext(dek []byte, runID, itemID [16]byte) ([]byte, error) {
 		return nil, err
 	}
 	h := blake3.NewDeriveKey(KeyContext)
-	h.Write(runID[:])
-	h.Write(itemID[:])
-	h.Write(dek)
+	_, _ = h.Write(runID[:])
+	_, _ = h.Write(itemID[:])
+	_, _ = h.Write(dek)
 	return h.Sum(nil), nil
 }
 
@@ -89,7 +89,7 @@ func ItemContext(dek []byte, runID, itemID [16]byte) ([]byte, error) {
 func InternalDigest(childDigests ...[]byte) []byte {
 	h := blake3.NewDeriveKey(MerkleContext)
 	for _, d := range childDigests {
-		h.Write(d)
+		_, _ = h.Write(d)
 	}
 	return h.Sum(nil)
 }

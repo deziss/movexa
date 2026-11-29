@@ -25,13 +25,13 @@ const IdentityContext = "movexa/itemid/v1"
 // chunks under different keys.
 func ItemIdentity(runID [16]byte, key string) [16]byte {
 	h := blake3.NewDeriveKey(IdentityContext)
-	h.Write(runID[:])
+	_, _ = h.Write(runID[:])
 	// The length prefix stops a key containing a NUL from aliasing another key:
 	// without it, "a\x00b" and a two-part encoding of "ab" could hash alike.
 	var lenBuf [8]byte
 	putUint64(lenBuf[:], uint64(len(key)))
-	h.Write(lenBuf[:])
-	h.Write([]byte(key))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write([]byte(key))
 	var out [16]byte
 	copy(out[:], h.Sum(nil))
 	return out

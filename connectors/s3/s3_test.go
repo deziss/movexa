@@ -65,8 +65,18 @@ func openTestSession(t *testing.T, prefix string) connector.Session {
 	}
 	t.Cleanup(func() { sess.Close() })
 
-	if _, err := sess.Stat(context.Background(), "__movexa_reachability_probe__"); err != nil && !errors.Is(err, connector.ErrNotFound) {
-		t.Skipf("no reachable test MinIO at %s (bucket %s): %v", endpoint, bucket, err)
+	// Stat alone is not enough: a server that answers but lacks the bucket
+	// (or an unrelated S3-compatible service on the port) would pass and then
+	// fail every test with NoSuchBucket. Probe with a real write+delete.
+	probeKey := "__movexa_reachability_probe__"
+	if w, err := sess.NewWriter(context.Background(), probeKey, 0, 4, connector.Object{}); err != nil {
+		t.Skipf("no usable test MinIO at %s (bucket %s): %v", endpoint, bucket, err)
+	} else if _, err := w.Write([]byte("ping")); err != nil {
+		t.Skipf("no usable test MinIO at %s (bucket %s): %v", endpoint, bucket, err)
+	} else if _, err := w.Commit(context.Background()); err != nil {
+		t.Skipf("no usable test MinIO at %s (bucket %s): %v", endpoint, bucket, err)
+	} else if d, ok := sess.(connector.Deleter); ok {
+		_ = d.Delete(context.Background(), probeKey)
 	}
 	return sess
 }

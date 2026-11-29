@@ -88,8 +88,6 @@ import (
 	"github.com/deziss/movexa/pkg/connector"
 )
 
-const secretRefEnvPrefix = secret.SchemeEnv
-
 // wrapNotFoundOrErr distinguishes a real "no such tag/digest" (registry
 // reachable, just doesn't have this reference — an HTTP 404) from any
 // other failure (connection refused, DNS failure, 5xx, auth failure) —

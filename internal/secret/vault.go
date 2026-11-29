@@ -96,7 +96,7 @@ func (r *Resolver) resolveVault(ctx context.Context, body string) (string, error
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return "", fmt.Errorf("%w: build Vault request: %v", ErrUnresolved, err)
+		return "", fmt.Errorf("%w: build Vault request: %w", ErrUnresolved, err)
 	}
 	req.Header.Set("X-Vault-Token", cfg.token)
 	if cfg.namespace != "" {
@@ -109,7 +109,7 @@ func (r *Resolver) resolveVault(ctx context.Context, body string) (string, error
 		// url.Error carries the URL, which can embed a namespace-qualified
 		// path; that is configuration, never a secret, but it is also noise —
 		// report the operation instead.
-		return "", fmt.Errorf("%w: Vault read of %q failed: %v", ErrUnresolved, path, sanitizeURLErr(err))
+		return "", fmt.Errorf("%w: Vault read of %q failed: %w", ErrUnresolved, path, sanitizeURLErr(err))
 	}
 	defer resp.Body.Close()
 
@@ -122,7 +122,7 @@ func (r *Resolver) resolveVault(ctx context.Context, body string) (string, error
 
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxVaultResponseBytes))
 	if err != nil {
-		return "", fmt.Errorf("%w: read Vault response for %q: %v", ErrUnresolved, path, err)
+		return "", fmt.Errorf("%w: read Vault response for %q: %w", ErrUnresolved, path, err)
 	}
 
 	var payload struct {
@@ -198,7 +198,7 @@ func (r *Resolver) vaultSettings() vaultConfig {
 func sanitizeURLErr(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		return fmt.Errorf("%s: %v", ue.Op, ue.Err)
+		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
 	}
 	return err
 }

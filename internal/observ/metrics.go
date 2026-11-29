@@ -201,11 +201,10 @@ func (m *Metrics) RecordRetries(reported, alreadyCounted int) {
 	m.retries.Add(int64(reported - alreadyCounted))
 }
 
-// RecordRunStarted/RecordRunFinished track how many runs this process
-// currently has active (a run claimed and being transferred, between
-// Engine.Transfer starting and returning). Callers must pair every
-// RecordRunStarted with exactly one RecordRunFinished — including on the
-// error path — or active_runs drifts.
+// RecordRunStarted increments the count of runs this process currently has
+// active (a run claimed and being transferred, between Engine.Transfer starting
+// and returning). Callers must pair every RecordRunStarted with exactly one
+// RecordRunFinished — including on the error path — or active_runs drifts.
 func (m *Metrics) RecordRunStarted() {
 	if m == nil {
 		return

@@ -26,8 +26,8 @@ func TestUnwiredOptionsAreRefused(t *testing.T) {
 			wantErr: "",
 		},
 		{
-			name: "dedup with encryption names the conflict too",
-			yaml: "options: {dedup: true}\nencryption: {enabled: true, kek: \"env:K\"}",
+			name:    "dedup with encryption names the conflict too",
+			yaml:    "options: {dedup: true}\nencryption: {enabled: true, kek: \"env:K\"}",
 			wantErr: "incompatible with encryption",
 		},
 		{

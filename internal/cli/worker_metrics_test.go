@@ -22,6 +22,17 @@ import (
 // into a startup error instead of a goroutine that logged once and died, which
 // is the difference between a worker whose metrics are missing and a worker
 // that never started.
+// getMetrics is http.Get with the test's context attached, which is what the
+// project's lint config (noctx) asks for and which also means a hung listener
+// cannot outlive the test.
+func getMetrics(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
 func TestServeMetricsExposesCounters(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -48,7 +59,7 @@ func TestServeMetricsExposesCounters(t *testing.T) {
 		t.Fatalf("serveMetrics did not report the address it bound to, output was %q", out.String())
 	}
 
-	resp, err := http.Get("http://" + addr + "/metrics")
+	resp, err := getMetrics(ctx, "http://"+addr+"/metrics")
 	if err != nil {
 		t.Fatalf("GET http://%s/metrics: %v", addr, err)
 	}
@@ -68,7 +79,7 @@ func TestServeMetricsExposesCounters(t *testing.T) {
 
 	// Counters must be live per request, not a snapshot taken at startup.
 	metrics.RecordItemResult(true)
-	resp2, err := http.Get("http://" + addr + "/metrics")
+	resp2, err := getMetrics(ctx, "http://"+addr+"/metrics")
 	if err != nil {
 		t.Fatalf("second GET: %v", err)
 	}
@@ -84,7 +95,7 @@ func TestServeMetricsExposesCounters(t *testing.T) {
 	// than asserting immediately: the listen socket is released by the OS.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		c, err := http.Get("http://" + addr + "/metrics")
+		c, err := getMetrics(ctx, "http://"+addr+"/metrics")
 		if err != nil {
 			break
 		}

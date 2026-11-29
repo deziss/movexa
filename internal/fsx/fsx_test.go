@@ -49,8 +49,8 @@ func TestRenameOverFileOpenForReading(t *testing.T) {
 	if n, err := held.Read(buf); err != nil && n == 0 {
 		t.Fatalf("pre-existing reader lost its bytes: n=%d err=%v", n, err)
 	}
-	if string(buf[:]) != "original" {
-		t.Errorf("pre-existing reader saw %q, want the content it opened", buf[:])
+	if string(buf) != "original" {
+		t.Errorf("pre-existing reader saw %q, want the content it opened", buf)
 	}
 }
 

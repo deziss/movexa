@@ -52,8 +52,6 @@ import (
 	"github.com/deziss/movexa/pkg/connector"
 )
 
-const secretRefEnvPrefix = secret.SchemeEnv
-
 const (
 	envAccount = "MOVEXA_AZUREBLOB_ACCOUNT"
 	envKey     = "MOVEXA_AZUREBLOB_KEY"

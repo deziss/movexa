@@ -113,7 +113,7 @@ func TestCreateJobAcceptsHCLBody(t *testing.T) {
 
 	post := func(contentType, body string) string {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +177,7 @@ func TestPUTJobAcceptsHCLBody(t *testing.T) {
 
 	// Create with YAML, then replace with HCL — the round trip a real client
 	// migrating formats would take.
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(testEquivalentYAMLBody()))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(testEquivalentYAMLBody()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestPUTJobAcceptsHCLBody(t *testing.T) {
 	resp.Body.Close()
 
 	updated := strings.Replace(testHCLBody(), "hcl-parity-job", "hcl-updated-job", 1)
-	put, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/jobs/"+created.ID, strings.NewReader(updated))
+	put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, ts.URL+"/api/v1/jobs/"+created.ID, strings.NewReader(updated))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestMalformedHCLBodyGetsSameErrorEnvelopeAsYAML(t *testing.T) {
 
 	postBad := func(contentType, body string) (int, string) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestHCLBodyAsJSONIsRejected(t *testing.T) {
 	ts, _ := testServer(t)
 	client := ts.Client()
 
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(testHCLBody()))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/jobs", strings.NewReader(testHCLBody()))
 	if err != nil {
 		t.Fatal(err)
 	}

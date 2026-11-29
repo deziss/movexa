@@ -227,7 +227,7 @@ func TestEngineWorksWithoutMetrics(t *testing.T) {
 func expose(t *testing.T, m *observ.Metrics) string {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	m.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil))
 	return rec.Body.String()
 }
 

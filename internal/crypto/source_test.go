@@ -822,8 +822,7 @@ func TestResumeReadsChunksWrittenBeforeTheCrash(t *testing.T) {
 
 func TestItemIdentityIsStableAndKeyScoped(t *testing.T) {
 	runID := uuid.New()
-	var id [16]byte
-	id = runID
+	id := [16]byte(runID)
 	a := ItemIdentity(id, "dir/file.bin")
 	b := ItemIdentity(id, "dir/file.bin")
 	if a != b {

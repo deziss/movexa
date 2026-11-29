@@ -64,7 +64,7 @@ func ParseURI(raw string) (Endpoint, error) {
 	case "file":
 		p, err := filePath(u)
 		if err != nil {
-			return Endpoint{}, fmt.Errorf("%w: %q: %s", ErrInvalidURI, raw, err)
+			return Endpoint{}, fmt.Errorf("%w: %q: %w", ErrInvalidURI, raw, err)
 		}
 		ep.Path = p
 	case "sftp":

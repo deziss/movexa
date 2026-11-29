@@ -11,7 +11,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	"github.com/deziss/movexa/api"
+	openapi "github.com/deziss/movexa/api"
 )
 
 // The OpenAPI document is a contract, so it is checked like one: the routes
@@ -268,7 +268,7 @@ func TestOpenAPISpecIsServedUnauthenticated(t *testing.T) {
 	// this still exercises the real registration.
 	srv := &Server{}
 	rec := httptest.NewRecorder()
-	srv.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.yaml", nil))
+	srv.routes().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/openapi.yaml", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/openapi.yaml with no token = %d, want 200", rec.Code)

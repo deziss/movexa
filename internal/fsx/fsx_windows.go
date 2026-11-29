@@ -54,13 +54,13 @@ func openFile(path string, flag int, perm os.FileMode) (*os.File, error) {
 	// one way the append emulation differs from the stdlib.
 	if flag&os.O_APPEND != 0 {
 		if _, err := f.Seek(0, io.SeekEnd); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, &os.PathError{Op: "open", Path: path, Err: err}
 		}
 	}
 	if flag&os.O_TRUNC != 0 {
 		if err := f.Truncate(0); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, &os.PathError{Op: "open", Path: path, Err: err}
 		}
 	}

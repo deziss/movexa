@@ -287,10 +287,10 @@ func (c *Config) read() error {
 	return nil
 }
 
-// Watcher-free, lock-free view of the underlying viper instance for callers
-// that need a key this package has not adopted yet. Prefer adding a typed field
-// above; this exists so internal/cli can read a key the day it needs one
-// without waiting on this package.
+// Raw returns a watcher-free, lock-free view of the underlying viper instance
+// for callers that need a key this package has not adopted yet. Prefer adding a
+// typed field above; this exists so internal/cli can read a key the day it
+// needs one without waiting on this package.
 func (c *Config) Raw(key string) any { return c.v.Get(key) }
 
 // String reads an arbitrary key as a string, following the same precedence as

@@ -365,13 +365,13 @@ func copyInto(dstPath, srcPath string) (err error) {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		os.Remove(dstPath)
+		_ = out.Close()
+		_ = os.Remove(dstPath)
 		return fmt.Errorf("local: copy %s -> %s: %w", srcPath, dstPath, err)
 	}
 	if err := out.Sync(); err != nil {
-		out.Close()
-		os.Remove(dstPath)
+		_ = out.Close()
+		_ = os.Remove(dstPath)
 		return err
 	}
 	return out.Close()

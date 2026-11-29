@@ -2,7 +2,6 @@ package spec
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/deziss/movexa/pkg/movexatypes"
 )
@@ -56,8 +55,4 @@ func unwiredOptions(s movexatypes.JobSpec) []string {
 			"nothing undoes it. Omit the field or use false")
 	}
 	return errs
-}
-
-func joinUnwired(errs []string) error {
-	return fmt.Errorf("spec: unsupported options: %s", strings.Join(errs, "; "))
 }

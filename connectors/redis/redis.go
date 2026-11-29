@@ -97,11 +97,6 @@ const noTTLMillis = -1
 // expiry to carry", and -2 specifically means the key is gone.
 const ttlNoKey = time.Duration(-2)
 
-// secretRefEnvPrefix names the historically supported SecretRef form. The
-// grammar itself now lives in internal/secret (env: / file: / vault:); this is
-// retained only for the error messages that name the scheme.
-const secretRefEnvPrefix = secret.SchemeEnv
-
 // Connector is the redis:// / rediss:// connector. Both schemes share this
 // implementation; useTLS is what distinguishes them at dial time.
 type Connector struct {

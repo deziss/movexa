@@ -232,7 +232,7 @@ func aeadFor(c Cipher, key []byte) (cipher.AEAD, error) {
 	if err := validateKey(key); err != nil {
 		return nil, err
 	}
-	switch Cipher(c) {
+	switch c {
 	case CipherAESGCM:
 		b, err := aes.NewCipher(key)
 		if err != nil {
@@ -250,7 +250,7 @@ func aeadFor(c Cipher, key []byte) (cipher.AEAD, error) {
 }
 
 func cipherID(c Cipher) byte {
-	switch Cipher(c) {
+	switch c {
 	case CipherAESGCM:
 		return 1
 	case CipherChaCha20Poly1305:

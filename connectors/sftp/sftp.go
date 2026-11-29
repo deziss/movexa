@@ -85,10 +85,6 @@ import (
 // random.
 const partialSuffix = ".movexa-partial"
 
-// secretRefEnvPrefix is the only connector.SecretRef scheme resolved in
-// Phase 1 — see connectors/s3's identical constant and doc comment.
-const secretRefEnvPrefix = secret.SchemeEnv
-
 const (
 	envUser            = "MOVEXA_SFTP_USER"
 	envHost            = "MOVEXA_SFTP_HOST"

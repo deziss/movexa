@@ -53,8 +53,6 @@ import (
 	"github.com/deziss/movexa/pkg/connector"
 )
 
-const secretRefEnvPrefix = secret.SchemeEnv
-
 const (
 	envUser     = "MOVEXA_WEBDAV_USER"
 	envPassword = "MOVEXA_WEBDAV_PASSWORD"
