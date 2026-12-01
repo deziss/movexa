@@ -1,0 +1,19 @@
+# Runtime image for GoReleaser-built binaries (see .goreleaser.yaml's dockers
+# block). This is NOT deploy/Dockerfile: goreleaser builds the container context
+# out of the artifacts it just cross-compiled, so that context contains the
+# binaries and nothing else — no go.mod, no cmd/. A Dockerfile that compiles
+# from source cannot work there, which is exactly why the first v1.0.0 release
+# failed with `"/go.sum": not found`.
+#
+# The binaries arrive already stamped (`-ldflags -X .../internal/cli.version=`
+# in .goreleaser.yaml's builds), so `movexa version` inside this image reports
+# the tag without any build args.
+#
+# deploy/Dockerfile stays the source-building image for `docker build .`,
+# docker-compose and anyone without a release artifact.
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY movexa  /usr/local/bin/movexa
+COPY movexad /usr/local/bin/movexad
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/movexad"]
+CMD ["--addr", ":8080"]

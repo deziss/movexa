@@ -50,10 +50,15 @@ changelog:
   filters:
     exclude: ["^docs:", "^test:", "^chore:"]
 
-# deploy/Dockerfile compiles inside the image rather than COPYing GoReleaser's
-# artifacts, so the version stamp has to arrive as a build arg — without these the
-# image's own `movexa version` reported "dev" even though the tag said otherwise
-# (same class of bug as the -X main.* paths above).
+# GoReleaser builds each image from a throwaway context containing the Dockerfile
+# and the artifacts listed in `ids` — nothing else. Pointing this at
+# deploy/Dockerfile (which runs `COPY go.mod go.sum` and compiles ./cmd/...)
+# therefore can never work: the first v1.0.0 release died on
+# `"/go.sum": not found`. deploy/Dockerfile.release is the runtime-only image for
+# these artifacts; deploy/Dockerfile stays the source-building one.
+#
+# Both binaries are in `ids` so the image has `movexa` as well as the `movexad`
+# entrypoint — an operator who `docker exec`s into the container gets the CLI.
 #
 # linux/amd64 only. The binaries cover arm64; the image does not, and widening it
 # means a docker block per platform plus a manifest, which is its own change
@@ -61,17 +66,14 @@ changelog:
 # workflow is amd64-only for exactly this reason.
 dockers:
   - id: movexad-image
-    ids: [movexad]
+    ids: [movexa, movexad]
     image_templates:
       - "ghcr.io/deziss/movexa:{{ .Version }}"
       - "ghcr.io/deziss/movexa:latest"
-    dockerfile: deploy/Dockerfile
+    dockerfile: deploy/Dockerfile.release
     use: buildx
     build_flag_templates:
       - "--platform=linux/amd64"
-      - "--build-arg=VERSION={{.Version}}"
-      - "--build-arg=COMMIT={{.FullCommit}}"
-      - "--build-arg=DATE={{.Date}}"
 
 release:
   github:
