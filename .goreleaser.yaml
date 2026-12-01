@@ -7,14 +7,23 @@ before:
     - go mod tidy
 
 builds:
+  # The version variables live in internal/cli, NOT package main — cmd/movexa and
+  # cmd/movexad are thin wrappers around cli.NewRootCmd(). `-X main.version=...`
+  # silently no-ops on a variable that doesn't exist (Go does not error), so every
+  # binary built this way used to report `movexa dev (commit none, built unknown)`
+  # no matter what tag released it. Verified against the real flag path:
+  #   go build -ldflags "-X github.com/deziss/movexa/internal/cli.version=9.9.9" ...
+  #   $ ./movexa version → movexa 9.9.9 (commit abc, built today)
+  # deploy/Dockerfile already stamps the correct paths; this file did not.
   - id: movexa
     main: ./cmd/movexa
     binary: movexa
     env: [CGO_ENABLED=0]
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
+    flags: [-trimpath]
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+      - -s -w -X github.com/deziss/movexa/internal/cli.version={{.Version}} -X github.com/deziss/movexa/internal/cli.commit={{.Commit}} -X github.com/deziss/movexa/internal/cli.date={{.Date}}
 
   - id: movexad
     main: ./cmd/movexad
@@ -22,8 +31,9 @@ builds:
     env: [CGO_ENABLED=0]
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
+    flags: [-trimpath]
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+      - -s -w -X github.com/deziss/movexa/internal/cli.version={{.Version}} -X github.com/deziss/movexa/internal/cli.commit={{.Commit}} -X github.com/deziss/movexa/internal/cli.date={{.Date}}
 
 archives:
   - id: default
@@ -40,6 +50,15 @@ changelog:
   filters:
     exclude: ["^docs:", "^test:", "^chore:"]
 
+# deploy/Dockerfile compiles inside the image rather than COPYing GoReleaser's
+# artifacts, so the version stamp has to arrive as a build arg — without these the
+# image's own `movexa version` reported "dev" even though the tag said otherwise
+# (same class of bug as the -X main.* paths above).
+#
+# linux/amd64 only. The binaries cover arm64; the image does not, and widening it
+# means a docker block per platform plus a manifest, which is its own change
+# (tracked in ROADMAP's Shipping section). The offline archive in the release
+# workflow is amd64-only for exactly this reason.
 dockers:
   - id: movexad-image
     ids: [movexad]
@@ -50,6 +69,9 @@ dockers:
     use: buildx
     build_flag_templates:
       - "--platform=linux/amd64"
+      - "--build-arg=VERSION={{.Version}}"
+      - "--build-arg=COMMIT={{.FullCommit}}"
+      - "--build-arg=DATE={{.Date}}"
 
 release:
   github:

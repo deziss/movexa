@@ -49,8 +49,12 @@ First tagged release. Everything below is what the first release contains;
   claim loop with heartbeat lease fencing — multiple hosts, no extra queue
   infrastructure.
 - **Releases**: linux/darwin/windows × amd64/arm64 binaries, multi-stage
-  distroless image at `ghcr.io/deziss/movexa`, and an offline `docker load`
-  archive + SHA-256 checksums attached to each GitHub Release.
+  distroless image at `ghcr.io/deziss/movexa` (linux/amd64), and an offline
+  `docker load` archive + SHA-256 checksums attached to each GitHub Release.
+  `movexa version` reports the tag it was built from — the stamp targets
+  `internal/cli.version`, which is where the variables actually live; an earlier
+  `-X main.version` spelling silently no-oped and every released binary reported
+  `dev`.
 
 ### Known gaps
 
