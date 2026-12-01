@@ -1,8 +1,12 @@
 # Binaries
+# Anchored with a leading slash on purpose. Un-anchored patterns match at any
+# depth, and `movexa`/`movexad` also matched the directories cmd/movexa and
+# cmd/movexad — which silently excluded the two main.go files from the repo, so
+# every release build died with "couldn't find main file: stat cmd/movexa".
 /bin/
 /dist/
-movexa
-movexad
+/movexa
+/movexad
 
 # Go
 *.test

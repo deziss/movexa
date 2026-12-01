@@ -36,11 +36,15 @@ web/.turbo/
 coverage.out
 coverage.html
 
-# Docs
+# Docs and local-only analysis artifacts: never needed inside the image.
+# (The cmd/ source must stay in the context — deploy/Dockerfile builds
+# ./cmd/movexa and ./cmd/movexad from it.)
 docs/
+CHANGELOG.md
 ROADMAP.md
 NOTICE
+README.md
 CLAUDE.md
-AGENT.md
+AGENTS.md
 graphify-out/
 graphify.sh
