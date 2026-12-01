@@ -37,11 +37,10 @@ web/.pnpm-store/
 coverage.out
 coverage.html
 
-# Docs
-docs/
-ROADMAP.md
-NOTICE
-CLAUDE.md
-AGENT.md
+# Generated / local-only analysis artifacts
 graphify-out/
 graphify.sh
+# Local-only: original design blueprint and the web/ pointer file. Neither is
+# part of the product's documentation set (see CHANGELOG.md and docs/ for that).
+docs/plan.md
+web/CLAUDE.md

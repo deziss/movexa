@@ -1,10 +1,28 @@
 # Movexa
 
+![CI](https://github.com/deziss/movexa/actions/workflows/ci.yml/badge.svg)
+![Release](https://img.shields.io/github/v/release/deziss/movexa)
+![Images](https://img.shields.io/badge/ghcr.io-deziss%2Fmovexa-2496ED?logo=docker&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+![License](https://img.shields.io/badge/License-AGPL--3.0-blue)
+
 **Migrate anything → anywhere → securely.**
 
-Movexa is a universal migration orchestrator — a planning + transfer engine that sits *above* mature point tools (rclone, croc, rsync) instead of replacing them. Give it a source, a destination, and a policy; it discovers what needs to move, picks the right transport, transfers with resumable checkpoints, verifies with Merkle-tree checksums, and rolls back cleanly on failure. Think **Terraform for data migrations**: `movexa plan` is a dry-run diff, `movexa run` applies it.
+Movexa is a universal migration orchestrator — a planning + transfer engine that sits *above* mature point tools (rclone, croc, rsync) instead of replacing them. Give it a source, a destination, and a policy; it discovers what needs to move, picks the right transport, transfers with resumable checkpoints, and verifies with Merkle-tree checksums. Think **Terraform for data migrations**: `movexa plan` is a dry-run diff, `movexa run` applies it.
 
-Local disks, remote hosts over SSH, S3-compatible object stores, SMB/CIFS shares, WebDAV, FTP, NFS exports, and Azure Blob/GCS/Google Drive/Dropbox/OneDrive are all supported today. The architecture is built to grow into containers, VMs, and databases without a rewrite — see [ROADMAP.md](ROADMAP.md).
+Local disks, remote hosts over SSH, S3-compatible object stores, SMB/CIFS shares, WebDAV, FTP, NFS exports, Azure Blob/GCS/Google Drive/Dropbox/OneDrive, OCI registries, Docker volumes and Kubernetes PVCs, QEMU/KVM/Proxmox/vSphere disks, and PostgreSQL/MySQL/MongoDB/Redis/Elasticsearch are all supported today — see the [connector matrix](#connector-matrix) for what each one does and [ROADMAP.md](ROADMAP.md) for what is deliberately not built.
+
+A run that fails or is cancelled leaves its already-committed items at the destination: there is no whole-job rollback (`--atomic` is refused, and `movexa cancel` only stops the run). Per *item* commits are atomic, so no file is ever half-written. See [docs/ENGINE.md](docs/ENGINE.md#stages).
+
+## Get Movexa
+
+| Want | Use |
+|---|---|
+| A binary | Assets on the [latest release](https://github.com/deziss/movexa/releases/latest): `movexa` (CLI) and `movexad` (API server + worker) for linux/darwin/windows × amd64/arm64, each with `checksums.txt`. |
+| The container image | `docker run ghcr.io/deziss/movexa:v1.0.0` — public, no `docker login` needed. `:latest` also exists; pin the version tag in production. |
+| An air-gapped host | The same release attaches `movexa_<version>_linux-amd64.tar` + checksums — `sha256sum -c`, then `docker load -i`. |
+
+Pin the version rather than `:latest`: `latest` moves under a running node, which makes it impossible to tell from the node which build it is.
 
 ## Why
 
@@ -137,6 +155,7 @@ Full flag reference: `movexa <command> --help`.
 | `qemu://` / `kvm://` | ✅ | stream, ranged read/write — QEMU/KVM disk image migration (.qcow2, .vmdk, .raw) |
 | `proxmox://` | ✅ | stream — Proxmox VE REST API **VM config** migration. VM disk data is out of scope (needs `vzdump`); no `Deleter`. See docs/DEFERRED.md |
 | `vmware://` | ✅ code-complete | stream, ranged read — ESXi/vSphere datastore file migration over the datastore-browser HTTP endpoint. No `Deleter`; live verification against a real host (folder-index format, Range support) is an open gap — see docs/DEFERRED.md |
+| `oci://` | ✅ | stream — OCI image / registry-to-registry migration over `google/go-containerregistry`, with cross-repository blob mounting |
 | `postgres://` / `postgresql://` | ✅ | stream — PostgreSQL schema & table data migration via native `COPY` (`pgx/v5`) |
 | `mysql://` / `mariadb://` | ✅ | stream — MySQL table & schema data migration via CSV (`go-sql-driver/mysql`) |
 | `mongodb://` | ✅ | stream — MongoDB BSON document & collection migration (`mongo-driver/v2`). `mongodb+srv://` is not registered yet, so Atlas-style URIs do not resolve |
@@ -148,6 +167,12 @@ Full flag reference: `movexa <command> --help`.
 ## Repository layout
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module map and ownership rules. Short version: `pkg/` is the frozen, dependency-free contract third parties import; `internal/engine` owns the five-stage pipeline (Discover → Plan → Transfer → Verify → Resume); `connectors/*` and `transports/*` are independent, registry-wired packages.
+
+## Releases
+
+Tagging a `v*` commit is the whole release process — `.github/workflows/release.yml` runs GoReleaser, which cross-compiles both binaries, publishes `ghcr.io/deziss/movexa:<version>` and `:latest`, and attaches the offline image archive to the GitHub Release. Semver is decided by whoever pushes the tag; `movexa version` reports the stamp (`-ldflags` at build time, `dev` for an untagged build).
+
+Versioned history lives in [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing / development
 

@@ -4,7 +4,9 @@ House rules for anyone (human or AI) working in this repository. This file is th
 
 ## Toolchain
 
-- **Go 1.26** (see `go.mod`). `CGO_ENABLED=0` always — this is a hard constraint (single static binary), enforced in CI.
+- **Go 1.26** (see `go.mod` — CI and the release workflow both read the version
+  from there, so don't add a duplicate pin in `.github/workflows/`).
+  `CGO_ENABLED=0` always — this is a hard constraint (single static binary), enforced in CI.
 - **Postgres 18+**, **Node LTS (24.x "Krypton")** + **pnpm** for `web/`. Use the latest stable major of every dependency; do not pin to older majors for convenience. Pre-release/canary versions are not used except where explicitly named.
 
 ## Build / test / lint
@@ -24,7 +26,7 @@ A change is not done until `task lint && go vet ./... && task test` pass locally
 ## Hard rules (CI-enforced, don't work around them)
 
 - `CGO_ENABLED=0` must build clean. No transport/connector may require cgo.
-- `go mod why github.com/rclone/rclone` and `go mod why` for aws-sdk-go **v1** must both come back empty in Phase 1. rclone-as-library and aws-sdk v1 are explicitly banned dependencies for now — see [docs/adr/0003](docs/adr/0003-transport-libs.md) for why.
+- rclone **is** a dependency now (Phase 3's cloud connectors use it as a library) — see [docs/adr/0003](docs/adr/0003-transport-libs.md) for how that decision evolved. What stays banned is `github.com/rclone/rclone/backend/all` (every backend, ~70 of them) and `aws-sdk-go` **v1** in any form. CI enforces both, plus an allow-list of the five approved cloud backends, so importing a sixth is a build failure rather than a review finding.
 - `pkg/connector` and `pkg/transport` import nothing from `internal/*` and pull in no infra dependencies. If you're tempted to import `internal/store` from `pkg/`, the abstraction is leaking — stop and re-read [docs/CONNECTOR_GUIDE.md](docs/CONNECTOR_GUIDE.md).
 - Every schema change is a `golang-migrate` **pair** (`.up.sql` + `.down.sql`) under `internal/store/migrations/`, followed by `task sqlc` with the generated diff committed.
 - Connector methods never leak a live `*os.File` or provider SDK handle across the `pkg/connector` boundary — return descriptors (`connector.Object`) so the interface can serialize across gRPC unchanged when the out-of-process plugin model arrives (Phase 2+).

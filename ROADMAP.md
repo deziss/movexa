@@ -66,6 +66,13 @@ Phases are additive — later phases never require reworking the `pkg/connector`
 - [x] SAML (`internal/auth/saml.go`, routes in `internal/api/handlers_saml.go`) — SP metadata, signed AuthnRequests, and XML-DSig-verified Response/Assertion parsing over `crewjam/saml` + `goxmldsig`, with a SHA-256-or-better algorithm allow-list, single-use `InResponseTo` replay protection, and mandatory audience + bearer-confirmation binding. The earlier "cannot be verified offline" call was wrong: `internal/auth/saml_test.go` runs an in-process IdP (self-signed cert from `crypto/x509`, assertions signed with `goxmldsig`) and includes six XML-Signature-Wrapping scenarios plus a control case. `GET /api/v1/auth/saml/metadata`, `GET .../login`, and `POST .../acs` are registered and tested end-to-end, including tenant resolution via the signed AttributeStatement.
 - [x] Multi-tenant isolation — `tenants` table + `tenant_id` on `jobs`/`connector_config`/`audit_log`, join-through-`jobs.tenant_id` for everything below a job, a fail-closed `store.Scope` on every scoped query, `--tenant`/`movexa tenants`, and OIDC/LDAP/SAML tenant claims. Two named residual gaps (cross-tenant connector-config resolution at connector-open time; pre-auth audit rows filed under the default tenant) — see `docs/DEFERRED.md`
 
+## Shipping
+
+- [x] GoReleaser pipeline (`.goreleaser.yaml` + `.github/workflows/release.yml`): linux/darwin/windows × amd64/arm64 for both `movexa` and `movexad`, distroless image at `ghcr.io/deziss/movexa`, GitHub Release with `checksums.txt`. Pushing a `v*` tag is the entire release.
+- [x] Offline image archive attached to each release (`movexa_<ver>_linux-amd64.tar` + SHA-256s), exported from the published image rather than rebuilt — for hosts that cannot reach a registry.
+- [x] [CHANGELOG.md](CHANGELOG.md) as the human-curated release history.
+- [ ] Image published for `linux/arm64` too. Today only amd64 is built, which is also why the offline archive is amd64-only; it needs a buildx multi-platform matrix (the GoReleaser `dockers` block currently forces one platform).
+
 ## Longer-term / exploratory
 
 - AI migration advisor (transport/chunk-size/parallelism recommendation) — the scored transport selector already persists its decision + reason, giving this a data source from day one.
