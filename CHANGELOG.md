@@ -56,6 +56,14 @@ First tagged release. Everything below is what the first release contains;
   `-X main.version` spelling silently no-oped and every released binary reported
   `dev`.
 
+### Fixed
+
+- `cmd/movexa/main.go` and `cmd/movexad/main.go` were never in the repository:
+  the un-anchored `movexa`/`movexad` patterns in `.gitignore` matched those two
+  *directories* at any depth, so the entrypoints existed on every dev machine
+  and nowhere else. `go build ./...` in CI and every GoReleaser build failed as
+  a result. The patterns are now anchored to the repo root.
+
 ### Known gaps
 
 Documented rather than hidden; see [docs/DEFERRED.md](docs/DEFERRED.md) for the
