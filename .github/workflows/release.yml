@@ -1,30 +1,97 @@
 name: Release
 
+# Pushing a `v*` tag *is* the release process: GoReleaser cross-compiles both
+# binaries, publishes the container image to ghcr.io, and opens the GitHub
+# Release with its checksums. The `offline-archive` job then attaches the image
+# itself to that release as a `docker load` tarball, for hosts that cannot reach
+# a registry at all.
+#
+# Nothing here is triggered by a push to main, so an ordinary merge can never
+# publish anything.
+
 on:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: write
-  packages: write
+  contents: write # create the release + upload its assets
+  packages: write # push ghcr.io/deziss/movexa
 
 jobs:
-  goreleaser:
+  release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      # go-version-file, not a version pinned here: go.mod is what the code is
+      # actually written against, and a hand-maintained duplicate in a workflow
+      # is how a release ends up built by a toolchain nobody tested with.
       - uses: actions/setup-go@v5
-        with: { go-version: "1.26" }
+        with: { go-version-file: go.mod }
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: ver
+        run: echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
-          version: latest
+          version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Attaches the image as a downloadable file for air-gapped / registry-blocked
+  # environments. It is exported from the *already published* image pulled by
+  # tag, not rebuilt, so the file is byte-for-byte what this release pushed
+  # rather than a second build of the same source.
+  #
+  # linux/amd64 only, because that is the only architecture the image itself is
+  # published for (see .goreleaser.yaml's dockers block). The binaries cover
+  # arm64; the image does not, and adding it means a multi-platform buildx
+  # matrix here as its own change.
+  offline-archive:
+    runs-on: ubuntu-latest
+    needs: release
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE: ghcr.io/deziss/movexa
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Export docker load archive
+        run: |
+          set -eu
+          mkdir -p dist
+          name="movexa_${VERSION#v}_linux-amd64"
+          # Tag before saving so `docker load` restores a usable name rather than
+          # a bare image ID — a bare ID has to be re-tagged by hand before it can
+          # be referenced from a compose file or a `docker run` command line.
+          docker pull --platform linux/amd64 "${IMAGE}:${VERSION}"
+          docker save "${IMAGE}:${VERSION}" -o "dist/${name}.tar"
+          (cd dist && sha256sum "${name}.tar" > "movexa_${VERSION#v}_checksums.txt")
+          ls -l dist
+
+      - name: Attach to the release
+        run: |
+          set -eu
+          gh release upload "${VERSION}" dist/* --clobber
+          {
+            echo "## Offline image file"
+            echo
+            echo '```bash'
+            echo "curl -LO https://github.com/\${GITHUB_REPOSITORY}/releases/download/${VERSION}/movexa_${VERSION#v}_linux-amd64.tar"
+            echo "curl -LO https://github.com/\${GITHUB_REPOSITORY}/releases/download/${VERSION}/movexa_${VERSION#v}_checksums.txt"
+            echo "sha256sum -c movexa_${VERSION#v}_checksums.txt"
+            echo "docker load -i movexa_${VERSION#v}_linux-amd64.tar"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

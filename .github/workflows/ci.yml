@@ -15,19 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: "1.26" }
+        with: { go-version-file: go.mod }
       - run: go build ./...
       - run: go vet ./...
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v6
         with: { version: latest }
-      - name: banned-dependency gate (rclone backend/all + non-approved backends, aws-sdk-go v1 must be absent — see docs/adr/0003)
+      - name: banned-dependency gate (rclone backend/all + non-approved backends, aws-sdk-go v1 must be absent â€” see docs/adr/0003)
         run: |
           if go list -deps ./... 2>/dev/null | grep -qx "github.com/aws/aws-sdk-go"; then
-            echo "::error::aws-sdk-go v1 must not be a dependency — use aws-sdk-go-v2"; exit 1
+            echo "::error::aws-sdk-go v1 must not be a dependency â€” use aws-sdk-go-v2"; exit 1
           fi
           if go list -deps ./... 2>/dev/null | grep -qx "github.com/rclone/rclone/backend/all"; then
-            echo "::error::rclone backend/all must never be imported — pulls in every backend (incl. aws-sdk-go v1 transitively), see docs/adr/0003"; exit 1
+            echo "::error::rclone backend/all must never be imported â€” pulls in every backend (incl. aws-sdk-go v1 transitively), see docs/adr/0003"; exit 1
           fi
           # Phase 3 allows exactly 5 cloud backends (azureblob, googlecloudstorage,
           # drive, dropbox, onedrive), imported directly per docs/adr/0003, plus
@@ -48,10 +48,10 @@ jobs:
           go build -ldflags="-s -w" -o /tmp/movexa ./cmd/movexa
           size=$(stat -c%s /tmp/movexa)
           echo "movexa binary: ${size} bytes"
-          # 150MiB budget — generous headroom over today's size; catches an accidental
+          # 150MiB budget â€” generous headroom over today's size; catches an accidental
           # heavy dependency (e.g. full rclone backend set) long before it's a problem.
           if [ "$size" -gt 157286400 ]; then
-            echo "::error::binary exceeds 150MiB budget (${size} bytes) — check go mod why"; exit 1
+            echo "::error::binary exceeds 150MiB budget (${size} bytes) â€” check go mod why"; exit 1
           fi
 
   # Movexa ships binaries to operators on Windows and macOS, and it touches the
@@ -63,9 +63,9 @@ jobs:
   # dependency, because GitHub's macOS runners have no Docker (see
   # https://docs.github.com/actions/using-github-hosted-runners) and a service
   # container would therefore be Linux-only. Those packages are exactly where
-  # the platform-specific code lives — internal/fsx (rename/delete semantics),
+  # the platform-specific code lives â€” internal/fsx (rename/delete semantics),
   # connectors/local (re-flink/permissions), internal/crypto, internal/secret,
-  # internal/spec, pkg/transport, transports/stream — and every one of them was
+  # internal/spec, pkg/transport, transports/stream â€” and every one of them was
   # a real Windows bug source during Phase 1, so this list is load-bearing
   # rather than decorative. Integration packages stay Linux-only by
   # construction; they run in unit-tests with real backends.
@@ -78,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: "1.26" }
+        with: { go-version-file: go.mod }
       - run: go build ./...
       - run: go vet ./...
       - name: portable tests (no Docker-backed packages)
@@ -101,7 +101,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: "1.26" }
+        with: { go-version-file: go.mod }
       - name: install migrate + sqlc
         run: |
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
@@ -124,7 +124,7 @@ jobs:
             minio/minio server /data --console-address ":9001"
           for i in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/live && break || sleep 2; done
           # connectors/s3's tests scope themselves to a unique prefix but do
-          # NOT create the bucket — they skip if it's unreachable, so the
+          # NOT create the bucket â€” they skip if it's unreachable, so the
           # bucket has to exist up front or the whole suite silently no-ops.
           docker run --rm --network host --entrypoint sh minio/mc -c \
             "mc alias set ci http://localhost:9000 admin password123 && mc mb --ignore-existing ci/movexa-test"
@@ -134,7 +134,7 @@ jobs:
           # MOVEXA_TEST_DB_URL; only test/e2e also falls back to
           # MOVEXA_DB_URL. Setting just the latter (as this job used to) meant
           # every real-backend test silently hit its unreachable local default
-          # and t.Skip'd — a green run that had executed none of them, which is
+          # and t.Skip'd â€” a green run that had executed none of them, which is
           # how several silent-data-loss connector bugs reached main.
           MOVEXA_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
           MOVEXA_TEST_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
@@ -157,7 +157,7 @@ jobs:
         run: |
           go test -count=1 -v -run TestJobRoundTrip ./internal/store/... | tee /tmp/store.log
           if grep -q "no reachable test Postgres" /tmp/store.log; then
-            echo "::error::internal/store tests skipped — Postgres env not reaching the test helpers"
+            echo "::error::internal/store tests skipped â€” Postgres env not reaching the test helpers"
             exit 1
           fi
 
@@ -184,7 +184,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: "1.26" }
+        with: { go-version-file: go.mod }
       - name: "start MinIO (services: block can't pass a command; run it directly)"
         run: |
           docker run -d --name minio -p 9000:9000 -p 9001:9001 \
