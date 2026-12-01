@@ -60,6 +60,10 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       IMAGE: ghcr.io/deziss/movexa
+      # The git tag is v1.0.0; GoReleaser's image tag is {{ .Version }}, i.e.
+      # 1.0.0 without the leading v. Pulling "${VERSION}" asks the registry for
+      # a tag that was never pushed.
+      TAG: ${{ needs.release.outputs.version }}
       VERSION: ${{ needs.release.outputs.version }}
     steps:
       - uses: docker/login-action@v3
@@ -72,19 +76,22 @@ jobs:
         run: |
           set -eu
           mkdir -p dist
-          name="movexa_${VERSION#v}_linux-amd64"
-          # Tag before saving so `docker load` restores a usable name rather than
-          # a bare image ID — a bare ID has to be re-tagged by hand before it can
-          # be referenced from a compose file or a `docker run` command line.
-          docker pull --platform linux/amd64 "${IMAGE}:${VERSION}"
-          docker save "${IMAGE}:${VERSION}" -o "dist/${name}.tar"
-          (cd dist && sha256sum "${name}.tar" > "movexa_${VERSION#v}_checksums.txt")
+          ver="${VERSION#v}"
+          name="movexa_${ver}_linux-amd64"
+          # Save the pulled tag rather than the digest so `docker load` restores
+          # a usable name; a bare image ID has to be re-tagged by hand before a
+          # compose file or `docker run` line can reference it.
+          docker pull --platform linux/amd64 "${IMAGE}:${ver}"
+          docker save "${IMAGE}:${ver}" -o "dist/${name}.tar"
+          (cd dist && sha256sum "${name}.tar" > "movexa_${ver}_checksums.txt")
           ls -l dist
 
       - name: Attach to the release
         run: |
           set -eu
-          gh release upload "${VERSION}" dist/* --clobber
+          # --repo is required: this job has no checkout, so gh has no git
+          # context to infer the repository from.
+          gh release upload "${VERSION}" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           {
             echo "## Offline image file"
             echo
