@@ -19,7 +19,7 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v9
         with: { version: latest }
       - name: banned-dependency gate (rclone backend/all + non-approved backends, aws-sdk-go v1 must be absent â€” see docs/adr/0003)
         run: |
