@@ -108,7 +108,7 @@ jobs:
       - name: install migrate + sqlc
         run: |
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
-          go install github.com/sqlc-dev/sqlc/cmd/sqlc@latest
+          go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 # the version that wrote internal/store/db
       - name: sqlc generated code is in sync
         run: |
           sqlc generate
@@ -148,7 +148,7 @@ jobs:
         # integration resource; see Taskfile.yml's `test` target for why
         # this must be serialized, not run with Go's default cross-package
         # parallelism.
-        run: go test -p 1 -race -cover ./...
+        run: CGO_ENABLED=1 go test -p 1 -race -cover ./...
       - name: "real-backend tests must actually run, not silently skip"
         env:
           MOVEXA_DB_URL: postgres://movexa:movexa@localhost:5432/movexa_db?sslmode=disable
@@ -209,4 +209,4 @@ jobs:
           MOVEXA_SFTP_PORT: "2222"
           MOVEXA_SFTP_USER: backup
           MOVEXA_SFTP_PASSWORD: pw
-        run: go test -tags e2e -race -v ./test/e2e/...
+        run: CGO_ENABLED=1 go test -tags e2e -race -v ./test/e2e/...
