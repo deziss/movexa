@@ -270,6 +270,22 @@ func mcpObject(key string) func([]byte) (any, *mcp.CallToolResult) {
 	}
 }
 
+// mcpPlan passes a plan through with at most mcpDefaultLimit of its items: a
+// plan lists every file, which can be millions. The counts stay complete.
+func mcpPlan(body []byte) (any, *mcp.CallToolResult) {
+	var plan map[string]any
+	if err := json.Unmarshal(body, &plan); err != nil {
+		return nil, mcpFail("the server returned an unexpected answer; see the server log.")
+	}
+	items, _ := plan["items"].([]any)
+	plan["items_total"] = len(items)
+	plan["truncated"] = len(items) > mcpDefaultLimit
+	if len(items) > mcpDefaultLimit {
+		plan["items"] = items[:mcpDefaultLimit]
+	}
+	return plan, nil
+}
+
 // mcpUUID parses a UUID argument; the path is built only from its canonical form.
 func mcpUUID(name, raw string) (string, *mcp.CallToolResult) {
 	id, err := uuid.Parse(strings.TrimSpace(raw))
@@ -297,6 +313,26 @@ var (
 	mcpURLCreds = regexp.MustCompile(`(://[^/:@\s]+:)[^@\s]+@`)
 )
 
+// mcpObjectPathKeys hold the path of a file or object, not a credential. They
+// stay readable inside a transfer item or an object description only: a
+// connector config may well keep a real key under the name "key".
+var mcpObjectPathKeys = map[string]bool{"key": true, "Key": true, "src_key": true, "dst_key": true}
+
+// isTransferItem reports whether m is a plan item, a transfer item, a
+// verification row or a connector.Object, by fields that only those have.
+func isTransferItem(m map[string]any) bool {
+	for _, k := range []string{"src_key", "dst_key"} {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	_, op := m["op"]
+	_, src := m["src"]
+	_, modTime := m["ModTime"]
+	_, etag := m["ETag"]
+	return (op && src) || (modTime && etag)
+}
+
 // maskSecrets masks every value under a secret-looking key, and the password
 // part of any URL with embedded credentials. It runs over every MCP answer, not
 // just connector configs, so a secret that reaches an unexpected field is still
@@ -304,8 +340,10 @@ var (
 func maskSecrets(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
+		item := isTransferItem(x)
 		for k, val := range x {
-			if val != nil && mcpSecretKey.MatchString(k) {
+			_, isBool := val.(bool)
+			if val != nil && !isBool && mcpSecretKey.MatchString(k) && !(item && mcpObjectPathKeys[k]) {
 				x[k] = "***"
 				continue
 			}
@@ -603,7 +641,7 @@ func (s *Server) mcpPlanJob(ctx context.Context, a mcpJobIDArgs) *mcp.CallToolRe
 		return fail
 	}
 	st, body := s.mcpAPI(ctx, http.MethodPost, "/api/v1/jobs/"+id+"/plan", map[string]any{})
-	return mcpFromREST(st, body, mcpObject(""))
+	return mcpFromREST(st, body, mcpPlan)
 }
 
 type mcpStartRunArgs struct {

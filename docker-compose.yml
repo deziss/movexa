@@ -25,7 +25,9 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio:latest
+    # minio/minio is gone from Docker Hub; this is the maintained build of the same source.
+    image: cgr.dev/chainguard/minio:latest
+    user: "0:0" # as before, so an existing data volume stays writable
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: admin

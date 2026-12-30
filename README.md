@@ -19,7 +19,7 @@ A run that fails or is cancelled leaves its already-committed items at the desti
 | Want | Use |
 |---|---|
 | A binary | Assets on the [latest release](https://github.com/deziss/movexa/releases/latest): `movexa` (CLI) and `movexad` (API server + worker) for linux/darwin/windows × amd64/arm64, each with `checksums.txt`. |
-| The container image | `docker run ghcr.io/deziss/movexa:v1.0.0` — public, no `docker login` needed. `:latest` also exists; pin the version tag in production. |
+| The container image | `docker run ghcr.io/deziss/movexa:v1.1.0` — public, no `docker login` needed. `:latest` also exists; pin the version tag in production. |
 | An air-gapped host | The same release attaches `movexa_<version>_linux-amd64.tar` + checksums — `sha256sum -c`, then `docker load -i`. |
 
 Pin the version rather than `:latest`: `latest` moves under a running node, which makes it impossible to tell from the node which build it is.
