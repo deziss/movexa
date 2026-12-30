@@ -343,7 +343,7 @@ func maskSecrets(v any) any {
 		item := isTransferItem(x)
 		for k, val := range x {
 			_, isBool := val.(bool)
-			if val != nil && !isBool && mcpSecretKey.MatchString(k) && !(item && mcpObjectPathKeys[k]) {
+			if val != nil && !isBool && mcpSecretKey.MatchString(k) && (!item || !mcpObjectPathKeys[k]) {
 				x[k] = "***"
 				continue
 			}
