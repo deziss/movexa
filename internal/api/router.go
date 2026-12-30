@@ -103,6 +103,14 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /api/v1/connector-configs/{name}", protected(s.handleGetConnectorConfig))
 	mux.Handle("DELETE /api/v1/connector-configs/{name}", mutating(s.handleDeleteConnectorConfig))
 
+	// MCP (see mcp.go). Mounted only when MOVEXA_API_TOKEN is set, so there is
+	// never an MCP endpoint without a key to present to it. Auth and the
+	// role checks are the REST ones; mcpBearerOnly refuses query-string keys.
+	if s.apiToken != "" {
+		s.mcpHTTP = s.newMCPHandler()
+		mux.Handle("POST /mcp", mcpBearerOnly(protected(s.mcpEntry)))
+	}
+
 	mux.Handle("GET /api/v1/endpoints/ls", protected(s.handleEndpointsLs))
 	mux.Handle("GET /api/v1/audit-logs", protected(s.handleListAuditLogs))
 

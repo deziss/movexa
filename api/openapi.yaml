@@ -927,6 +927,56 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/AuditLog" }
 
+  /mcp:
+    post:
+      operationId: mcpPost
+      tags: [mcp]
+      summary: MCP endpoint (Streamable HTTP, stateless, JSON answers)
+      description: |
+        A Model Context Protocol server for agent hosts. One JSON-RPC message
+        per POST (`initialize`, `tools/list`, `tools/call`, `ping`, or a
+        notification, which answers 202 with no body). Protocol versions
+        2025-06-18 and 2025-11-25 are accepted; the SDK negotiates.
+
+        Mounted only when `MOVEXA_API_TOKEN` is set. The key goes in
+        `Authorization: Bearer <key>` only; a key in the query string is
+        refused here even though the REST routes accept one. Tools run through
+        the REST routes with the same credential, so the same roles and tenant
+        rules apply. The write tools (`plan_job`, `start_run`, `cancel_run`,
+        `resume_run`) are listed and callable only when
+        `MOVEXA_MCP_ALLOW_WRITES=true`.
+
+        Requests with an `Origin` header that does not match `Host` get 403.
+        GET and DELETE answer 405. The body is limited to 1 MiB.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: "A JSON-RPC 2.0 message." }
+      responses:
+        "200":
+          description: "The JSON-RPC answer. Tool errors are results with `isError: true`."
+          content:
+            application/json:
+              schema: { type: object }
+        "202":
+          description: Accepted, for notifications.
+        "401":
+          description: "No key, or a key that was not accepted. `WWW-Authenticate: Bearer` is set."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: The Origin header is not this server's.
+        "404":
+          description: Not mounted, because `MOVEXA_API_TOKEN` is not set.
+        "405":
+          description: GET and DELETE are not supported.
+        "413":
+          description: Body larger than 1 MiB.
+
 components:
   securitySchemes:
     BearerAuth:
