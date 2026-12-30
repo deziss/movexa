@@ -148,6 +148,12 @@ type Server struct {
 	// `movexa serve`'s /metrics output reflects that same process's real
 	// embedded-worker activity, not a second, disconnected counter set.
 	metrics *observ.Metrics
+
+	// mcpHTTP serves POST /mcp (see mcp.go). It is built only when apiToken is
+	// set, which is what switches the endpoint on.
+	mcpHTTP http.Handler
+	// mcpAllowWrites is MOVEXA_MCP_ALLOW_WRITES; off by default.
+	mcpAllowWrites bool
 }
 
 // New constructs a Server over an already-open Store. The store's lifetime
@@ -161,8 +167,9 @@ func New(s *store.Store) *Server {
 		bgCtx:     context.Background(),
 		metrics:   observ.New(),
 
-		loginLimiter: newLimiterSet(loginRateLimit, loginRateBurst),
-		samlLimiter:  newLimiterSet(loginRateLimit, loginRateBurst),
+		loginLimiter:   newLimiterSet(loginRateLimit, loginRateBurst),
+		samlLimiter:    newLimiterSet(loginRateLimit, loginRateBurst),
+		mcpAllowWrites: mcpWritesFromEnv(),
 	}
 	// Optional enterprise identity providers (OIDC verifier, LDAP directory,
 	// SAML SP). Reads MOVEXA_OIDC_* / MOVEXA_LDAP_* / MOVEXA_SAML_* and leaves

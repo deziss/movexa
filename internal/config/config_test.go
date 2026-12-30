@@ -28,7 +28,7 @@ tenant: from-file
 `
 
 	t.Run("defaults when nothing else", func(t *testing.T) {
-		c, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Dir: t.TempDir()})
+		c, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Dir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ tenant: from-file
 	})
 
 	t.Run("a searched-for file that is absent is not an error", func(t *testing.T) {
-		c, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Dir: t.TempDir()})
+		c, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Dir: t.TempDir()})
 		if err != nil {
 			t.Fatalf("a missing file on the default search path must fall through to env+defaults, got %v", err)
 		}
@@ -59,8 +59,8 @@ tenant: from-file
 	t.Run("env beats file", func(t *testing.T) {
 		dir := t.TempDir()
 		p := writeConfig(t, dir, fileBody)
-		t.Setenv("MOVEXA_TEST_API_ADDR", ":1234")
-		c, err := Load(Options{EnvPrefix: "MOVEXA_TEST", Path: p, Dir: dir})
+		t.Setenv("MOVEXA_CFGTEST_API_ADDR", ":1234")
+		c, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST", Path: p, Dir: dir})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ tenant: from-file
 
 	t.Run("file beats defaults for every adopted key", func(t *testing.T) {
 		p := writeConfig(t, t.TempDir(), fileBody)
-		c, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Path: p})
+		c, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Path: p})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,14 +103,14 @@ tenant: from-file
 // silently not load is exactly the misconfiguration worth failing on.
 func TestExplicitPathMustExist(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "nope.yaml")
-	if _, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Path: missing}); err == nil {
+	if _, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Path: missing}); err == nil {
 		t.Fatal("an explicitly named missing config file must be an error")
 	}
 }
 
 func TestUnparseableFileIsAnError(t *testing.T) {
 	p := writeConfig(t, t.TempDir(), "db_url: [this, is, not, a, scalar\n\tbroken: [")
-	if _, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Path: p}); err == nil {
+	if _, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Path: p}); err == nil {
 		t.Fatal("a malformed config file must be an error, not silently ignored")
 	}
 }
@@ -121,7 +121,7 @@ func TestUnparseableFileIsAnError(t *testing.T) {
 func TestWorkerConcurrencyMustBePositive(t *testing.T) {
 	for _, body := range []string{"worker_concurrency: 0\n", "worker_concurrency: -3\n", "worker_concurrency: four\n"} {
 		p := writeConfig(t, t.TempDir(), body)
-		_, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Path: p})
+		_, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Path: p})
 		if err == nil {
 			t.Fatalf("config %q must be rejected", strings.TrimSpace(body))
 		}
@@ -135,7 +135,7 @@ func TestWorkerConcurrencyMustBePositive(t *testing.T) {
 // where emptiness is a meaningful state the engine checks for, not something to
 // paper over with a plausible-looking value.
 func TestNoDefaultForOptionalURLs(t *testing.T) {
-	c, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Dir: t.TempDir()})
+	c, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestExistingEnvVarNamesAreAdoptedVerbatim(t *testing.T) {
 // partial override.
 func TestOptionsDefaultsOverrideOnlyWhatIsSet(t *testing.T) {
 	c, err := Load(Options{
-		EnvPrefix: "MOVEXA_TEST_NONE",
+		EnvPrefix: "MOVEXA_CFGTEST_NONE",
 		Dir:       t.TempDir(),
 		Defaults:  Config{APIAddr: ":1"},
 	})
@@ -215,7 +215,7 @@ func TestDefaultPathsAndFileForDir(t *testing.T) {
 // precedence rather than re-implementing env/file lookups.
 func TestRawAndStringCoverUnadoptedKeys(t *testing.T) {
 	p := writeConfig(t, t.TempDir(), "some_future_key: hello\n")
-	c, err := Load(Options{EnvPrefix: "MOVEXA_TEST_NONE", Path: p})
+	c, err := Load(Options{EnvPrefix: "MOVEXA_CFGTEST_NONE", Path: p})
 	if err != nil {
 		t.Fatal(err)
 	}

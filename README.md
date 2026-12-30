@@ -19,7 +19,7 @@ A run that fails or is cancelled leaves its already-committed items at the desti
 | Want | Use |
 |---|---|
 | A binary | Assets on the [latest release](https://github.com/deziss/movexa/releases/latest): `movexa` (CLI) and `movexad` (API server + worker) for linux/darwin/windows × amd64/arm64, each with `checksums.txt`. |
-| The container image | `docker run ghcr.io/deziss/movexa:v1.0.0` — public, no `docker login` needed. `:latest` also exists; pin the version tag in production. |
+| The container image | `docker run ghcr.io/deziss/movexa:v1.1.0` — public, no `docker login` needed. `:latest` also exists; pin the version tag in production. |
 | An air-gapped host | The same release attaches `movexa_<version>_linux-amd64.tar` + checksums — `sha256sum -c`, then `docker load -i`. |
 
 Pin the version rather than `:latest`: `latest` moves under a running node, which makes it impossible to tell from the node which build it is.
@@ -163,6 +163,32 @@ Full flag reference: `movexa <command> --help`.
 | `elasticsearch://` / `es://` | ✅ | stream — Elasticsearch & OpenSearch index document bulk migration |
 
 `croc` (WAN/NAT-traversal transport, PAKE-secured relay) is also implemented with retry/backoff, relay-death detection, and disk-polled progress reporting — see `transports/croc`'s package doc comment for its current one-process-holds-both-ends scope.
+
+## MCP endpoint
+
+Movexa serves a Model Context Protocol endpoint at `POST /mcp` for agent hosts. It is off unless `MOVEXA_API_TOKEN` is set, and it uses that key as its bearer token.
+
+Switch it on:
+
+```bash
+export MOVEXA_API_TOKEN=$(openssl rand -hex 32)   # the key; keep it secret
+export MOVEXA_MCP_ALLOW_WRITES=true               # optional: enables plan/start/cancel/resume tools
+movexa serve
+```
+
+Connect with any MCP client that supports Streamable HTTP, using `http://<host>:<port>/mcp` and the header `Authorization: Bearer <key>`. Or check it by hand:
+
+```bash
+curl -s http://localhost:8080/mcp \
+  -H "Authorization: Bearer $MOVEXA_API_TOKEN" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Read tools are always listed. Write tools are not listed, and cannot be called, unless `MOVEXA_MCP_ALLOW_WRITES=true`. Requests with a foreign `Origin` header get 403. Bodies are limited to 1 MiB. Connector configs come back with secret-looking values masked.
+
+Serve over TLS (a reverse proxy) before exposing this beyond localhost: the bearer key travels in every request.
 
 ## Repository layout
 
