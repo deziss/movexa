@@ -87,6 +87,16 @@ full list and [ROADMAP.md](ROADMAP.md#corrected-claims) for how each was found.
 
 ## [Unreleased]
 
-No changes since 1.0.0.
+### Added
+
+- **MCP endpoint at `POST /mcp`** for agent hosts (Streamable HTTP, stateless,
+  JSON answers, built on the official Go SDK). Off unless `MOVEXA_API_TOKEN`
+  is set; the key goes in `Authorization: Bearer`, and a key in the query
+  string is refused on this route. Tools go through the REST routes with the
+  same credential, so roles and tenant rules are the REST ones. Read tools:
+  `list_jobs`, `list_runs`, `list_run_items`, `get_run_verify`,
+  `list_connectors`, `list_connector_configs` (secrets masked), and
+  `list_audit_logs`. Write tools (`plan_job`, `start_run`, `cancel_run`,
+  `resume_run`) appear only when `MOVEXA_MCP_ALLOW_WRITES=true`.
 
 [1.0.0]: https://github.com/deziss/movexa/releases/tag/v1.0.0

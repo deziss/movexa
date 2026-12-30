@@ -164,6 +164,32 @@ Full flag reference: `movexa <command> --help`.
 
 `croc` (WAN/NAT-traversal transport, PAKE-secured relay) is also implemented with retry/backoff, relay-death detection, and disk-polled progress reporting — see `transports/croc`'s package doc comment for its current one-process-holds-both-ends scope.
 
+## MCP endpoint
+
+Movexa serves a Model Context Protocol endpoint at `POST /mcp` for agent hosts. It is off unless `MOVEXA_API_TOKEN` is set, and it uses that key as its bearer token.
+
+Switch it on:
+
+```bash
+export MOVEXA_API_TOKEN=$(openssl rand -hex 32)   # the key; keep it secret
+export MOVEXA_MCP_ALLOW_WRITES=true               # optional: enables plan/start/cancel/resume tools
+movexa serve
+```
+
+Connect with any MCP client that supports Streamable HTTP, using `http://<host>:<port>/mcp` and the header `Authorization: Bearer <key>`. Or check it by hand:
+
+```bash
+curl -s http://localhost:8080/mcp \
+  -H "Authorization: Bearer $MOVEXA_API_TOKEN" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Read tools are always listed. Write tools are not listed, and cannot be called, unless `MOVEXA_MCP_ALLOW_WRITES=true`. Requests with a foreign `Origin` header get 403. Bodies are limited to 1 MiB. Connector configs come back with secret-looking values masked.
+
+Serve over TLS (a reverse proxy) before exposing this beyond localhost: the bearer key travels in every request.
+
 ## Repository layout
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module map and ownership rules. Short version: `pkg/` is the frozen, dependency-free contract third parties import; `internal/engine` owns the five-stage pipeline (Discover → Plan → Transfer → Verify → Resume); `connectors/*` and `transports/*` are independent, registry-wired packages.
